@@ -14,6 +14,12 @@
 bool jetkvm_ota_signature_bypass(const char *version, bool custom_version,
                                  bool include_prerelease)
 {
+#ifdef JETKVM_FORK_OTA
+    (void)version;
+    (void)custom_version;
+    (void)include_prerelease;
+    return false;
+#else
     if (custom_version) {
         return true;
     }
@@ -22,6 +28,7 @@ bool jetkvm_ota_signature_bypass(const char *version, bool custom_version,
         return false;
     }
     return parsed.prerelease_len != 0U && include_prerelease;
+#endif
 }
 
 const char *jetkvm_ota_signature_download(

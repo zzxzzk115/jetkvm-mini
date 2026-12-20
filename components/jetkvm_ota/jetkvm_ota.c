@@ -33,6 +33,11 @@
 #include "jetkvm_time_sync.h"
 #include "os_services_pgp_psa.h"
 
+#ifdef JETKVM_FORK_OTA
+#include "fork_abi.h"
+#include "fork_ota.h"
+#endif
+
 /* A bench build that tests against a stand-in cloud (JETKVM_MOCK_CLOUD)
  * trusts the test release key, whose private half is in the repository, for
  * every update server but the real one, and asks that server for the key at
@@ -79,6 +84,9 @@ const jetkvm_ota_image_desc_t jetkvm_image_desc
     __attribute__((section(".rodata_custom_desc"))) = {
     .magic = JETKVM_OTA_IMAGE_DESC_MAGIC,
     .sku = JETKVM_DEVICE_SKU,
+#ifdef JETKVM_FORK_OTA
+    .reserved = MINI_W_ABI,
+#endif
 };
 
 #define OTA_NVS_NAMESPACE "jkvm_ota"
@@ -400,6 +408,11 @@ static esp_err_t fetch_metadata(const char *url, int timeout_ms,
                 if (!jetkvm_ota_parse_metadata(buffer, received, metadata)) {
                     result = ESP_ERR_INVALID_RESPONSE;
                 }
+#ifdef JETKVM_FORK_OTA
+                if (!mini_w_manifest_matches(url, metadata->system_version)) {
+                    result = ESP_ERR_INVALID_RESPONSE;
+                }
+#endif
             }
         }
         jetkvm_memory_policy_control_free(buffer);
@@ -541,6 +554,13 @@ const char *jetkvm_ota_release_signing_keys(
 static const char *fetch_release_keys(const char *update_api_url,
                                       char error[JETKVM_OTA_SIGNATURE_ERROR_MAX])
 {
+#ifdef JETKVM_FORK_OTA
+    (void)update_api_url;
+    static const char *const servers[] = {MINI_W_FEED "%s.asc"};
+    const char *fingerprint = MINI_W_ROOT;
+    const char *const *keyservers = servers;
+    size_t keyserver_count = 1U;
+#else
     const char *fingerprint = JETKVM_OTA_RELEASE_KEY_FINGERPRINT;
     const char *const *keyservers = KEYSERVERS;
     size_t keyserver_count = KEYSERVER_COUNT;
@@ -557,6 +577,7 @@ static const char *fetch_release_keys(const char *update_api_url,
     }
 #else
     (void)update_api_url;
+#endif
 #endif
     return copy_release_keys(fingerprint, keyservers, keyserver_count, NULL,
                              s_ota.signing_keys, &s_ota.signing_key_count, error);
@@ -586,10 +607,17 @@ static void mark_download_progress(float *last_pushed, float progress)
 /* signature: the image's detached signature, or NULL for an update that
  * needs none. A failed check writes its reason into check_error and returns
  * OTA_ERR_REPORTED. */
-static esp_err_t install_system(const char *url, const char *expected_hash,
+static esp_err_t install_system(const jetkvm_ota_metadata_t *metadata,
                                 const uint8_t *signature, size_t signature_length,
                                 char check_error[JETKVM_OTA_SIGNATURE_ERROR_MAX])
 {
+    const char *url = metadata->system_url;
+    const char *expected_hash = metadata->system_hash;
+#ifdef JETKVM_FORK_OTA
+    if (!signature || !signature_length) {
+        return ESP_ERR_INVALID_RESPONSE;
+    }
+#endif
     const esp_partition_t *target = esp_ota_get_next_update_partition(NULL);
     if (target == NULL) {
         return ESP_ERR_NOT_FOUND;
@@ -631,6 +659,15 @@ static esp_err_t install_system(const char *url, const char *expected_hash,
         result = ESP_FAIL;
         goto done;
     }
+#ifdef JETKVM_FORK_OTA
+    if (esp_http_client_is_chunked_response(client)) {
+        content_length = metadata->system_size;
+    }
+    if (content_length != metadata->system_size) {
+        result = ESP_ERR_INVALID_SIZE;
+        goto done;
+    }
+#endif
     if (content_length <= 0 || (uint64_t)content_length > target->size) {
         result = ESP_ERR_INVALID_SIZE;
         goto done;
@@ -683,6 +720,15 @@ static esp_err_t install_system(const char *url, const char *expected_hash,
                 if (received + take == OTA_IMAGE_HEAD_BYTES) {
                     jetkvm_ota_image_desc_t desc;
                     memcpy(&desc, head + OTA_IMAGE_DESC_OFFSET, sizeof(desc));
+#ifdef JETKVM_FORK_OTA
+                    const char *version = (const char *)head + OTA_IMAGE_DESC_OFFSET -
+                        sizeof(esp_app_desc_t) + offsetof(esp_app_desc_t, version);
+                    if (strncmp(version, metadata->system_version, sizeof(metadata->system_version)) ||
+                        memcmp(desc.reserved, jetkvm_image_desc.reserved, sizeof(desc.reserved))) {
+                        result = ESP_ERR_INVALID_VERSION;
+                        goto done;
+                    }
+#endif
                     if (!jetkvm_ota_image_desc_matches(&desc, JETKVM_DEVICE_SKU)) {
                         if (desc.magic == JETKVM_OTA_IMAGE_DESC_MAGIC) {
                             ESP_LOGE(TAG, "image is for %.*s, this board is "
@@ -934,7 +980,7 @@ static void run_update(const ota_request_t *request)
         installed = OTA_ERR_REPORTED;
     }
     if (installed == ESP_OK) {
-        installed = install_system(metadata.system_url, metadata.system_hash,
+        installed = install_system(&metadata,
                                    signature, signature_length, reason);
         if (installed == OTA_ERR_REPORTED) {
             (void)snprintf(error, sizeof(error), OTA_ERROR_VERIFY "%s", reason);

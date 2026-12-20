@@ -11,6 +11,60 @@
 
 #include "cJSON.h"
 
+#ifdef JETKVM_FORK_OTA
+#include "fork_ota.h"
+
+static bool mini_w_version(const char *version)
+{
+    const char *p = version;
+    if (strlen(version) >= JETKVM_OTA_VERSION_CAPACITY) {
+        return false;
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        size_t n = strspn(p, "0123456789");
+        if (n == 0 || (p[0] == '0' && (n > 1 || i == 3))) {
+            return false;
+        }
+        p += n;
+        const char *sep = i < 2 ? "." : i == 2 ? "-eduroam." : "";
+        if (strncmp(p, sep, strlen(sep)) != 0) {
+            return false;
+        }
+        p += strlen(sep);
+    }
+    return *p == '\0';
+}
+
+bool mini_w_manifest_matches(const char *url, const char *version)
+{
+    char pinned[JETKVM_OTA_URL_CAPACITY];
+    if (!mini_w_version(version)) {
+        return false;
+    }
+    snprintf(pinned, sizeof(pinned), MINI_W_FEED "%s/manifest.json", version);
+    return !strcmp(url, MINI_W_FEED "latest.json") || !strcmp(url, pinned);
+}
+
+static bool mini_w_offer(const cJSON *root, jetkvm_ota_metadata_t *m)
+{
+    const cJSON *size = cJSON_GetObjectItemCaseSensitive(root, "systemSize");
+    if (!mini_w_version(m->system_version) || m->app_version[0] ||
+        !cJSON_IsNumber(size) || size->valueint < 352 ||
+        size->valueint > 0x600000 || size->valuedouble != size->valueint ||
+        strspn(m->system_hash, "0123456789abcdef") != 64) {
+        return false;
+    }
+    m->system_size = (uint32_t)size->valueint;
+    char expected[JETKVM_OTA_URL_CAPACITY];
+    snprintf(expected, sizeof(expected), MINI_W_FEED "%s/jetkvm-mini.bin", m->system_version);
+    if (strcmp(m->system_url, expected)) {
+        return false;
+    }
+    strcat(expected, ".sig");
+    return !strcmp(m->system_sig_url, expected);
+}
+#endif
+
 static bool copy_json_string(const cJSON *item, char *output, size_t capacity,
                              bool allow_empty)
 {
@@ -94,6 +148,9 @@ bool jetkvm_ota_parse_metadata(const char *json, size_t length,
             (metadata->system_hash[0] != '\0');
         ok = (!app_partial || app_complete) &&
              (!system_partial || system_complete);
+#ifdef JETKVM_FORK_OTA
+        ok = ok && mini_w_offer(root, metadata);
+#endif
     }
     cJSON_Delete(root);
     if (!ok) {
@@ -345,6 +402,7 @@ bool jetkvm_ota_image_desc_matches(const jetkvm_ota_image_desc_t *desc,
     return strcmp(desc->sku, sku) == 0;
 }
 
+#ifndef JETKVM_FORK_OTA
 static bool append_query_param(char *output, size_t capacity, size_t *length,
                                const char *key, const char *value, bool first)
 {
@@ -356,6 +414,7 @@ static bool append_query_param(char *output, size_t capacity, size_t *length,
     *length += (size_t)written;
     return true;
 }
+#endif
 
 bool jetkvm_ota_build_releases_url(char *output, size_t capacity,
                                    const char *api_url, const char *device_id,
@@ -363,6 +422,26 @@ bool jetkvm_ota_build_releases_url(char *output, size_t capacity,
                                    bool manual, const char *app_constraint,
                                    const char *system_constraint)
 {
+#ifdef JETKVM_FORK_OTA
+    (void)api_url;
+    (void)device_id;
+    (void)sku;
+    (void)include_prerelease;
+    (void)manual;
+    if (!output || (app_constraint && *app_constraint)) {
+        return false;
+    }
+    int length;
+    if (system_constraint && *system_constraint) {
+        if (!mini_w_version(system_constraint)) {
+            return false;
+        }
+        length = snprintf(output, capacity, MINI_W_FEED "%s/manifest.json", system_constraint);
+    } else {
+        length = snprintf(output, capacity, MINI_W_FEED "latest.json");
+    }
+    return length >= 0 && (size_t)length < capacity;
+#else
     if (!output || !jetkvm_ota_validate_api_url(api_url) || !device_id ||
         device_id[0] == '\0' || !sku || sku[0] == '\0') {
         return false;
@@ -405,4 +484,5 @@ bool jetkvm_ota_build_releases_url(char *output, size_t capacity,
         return false;
     }
     return true;
+#endif
 }

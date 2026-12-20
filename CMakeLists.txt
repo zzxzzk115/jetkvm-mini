@@ -180,7 +180,9 @@ if(JETKVM_BOARD_VARIANT STREQUAL "wifi")
         message(FATAL_ERROR "Mini W needs partitions.eduroam.csv. Configure a clean Wi-Fi build directory.")
     endif()
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_catalog}" "${_packer}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tools/eduroam/publisher.pub")
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/eduroam/publisher.pub"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/eduroam/factory.gz"
+        "${CMAKE_CURRENT_SOURCE_DIR}/partitions.eduroam.csv")
     execute_process(
         COMMAND "${_jetkvm_python}" "${_packer}" "${_catalog}" "${CMAKE_BINARY_DIR}" "${_catalog_size}"
         RESULT_VARIABLE _catalog_result)
@@ -190,6 +192,11 @@ if(JETKVM_BOARD_VARIANT STREQUAL "wifi")
     idf_component_get_property(_web_lib web_app COMPONENT_LIB)
     target_include_directories(${_web_lib} PRIVATE "${CMAKE_BINARY_DIR}")
     target_compile_definitions(${_web_lib} PRIVATE JETKVM_EDUROAM_CATALOG=1)
+    if(NOT JETKVM_MOCK_CLOUD_JWKS_URL)
+        idf_component_get_property(_ota_lib jetkvm_ota COMPONENT_LIB)
+        target_compile_definitions(${_ota_lib} PRIVATE JETKVM_FORK_OTA=1)
+        target_include_directories(${_ota_lib} PRIVATE "${CMAKE_BINARY_DIR}")
+    endif()
     esptool_py_flash_to_partition(flash eduroam "${_catalog_image}")
 endif()
 set(_jetkvm_full_image "${CMAKE_BINARY_DIR}/jetkvm-mini-full.bin")

@@ -60,6 +60,7 @@ typedef struct {
     char system_url[JETKVM_OTA_URL_CAPACITY];
     char system_hash[JETKVM_OTA_HASH_CAPACITY];
     char system_sig_url[JETKVM_OTA_URL_CAPACITY];
+    uint32_t system_size;
 } jetkvm_ota_metadata_t;
 
 /** Wire shape of the getUpdateStatus / checkUpdateComponents RPC results. */

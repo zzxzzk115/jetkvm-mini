@@ -1,0 +1,121 @@
+name: Mini W firmware
+on:
+  workflow_dispatch:
+  push:
+    branches: [eduroam]
+    paths:
+      - '.github/workflows/mini-w.yml'
+      - 'tools/mini_w/**'
+      - 'tools/eduroam/pack_catalog.py'
+      - 'tools/eduroam/factory.gz'
+      - 'tools/eduroam/publisher.pub'
+      - 'tools/keyboard_layouts/**'
+      - 'CMakeLists.txt'
+      - 'dependencies.lock'
+      - 'partitions*.csv'
+      - 'sdkconfig*'
+      - 'cmake/**'
+      - 'components/**'
+      - 'frontend/**'
+      - 'main/**'
+      - 'patches/**'
+      - 'third_party/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mini-w-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'zzxzzk115/jetkvm-mini' && github.ref == 'refs/heads/eduroam'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - id: version
+        run: |
+          version="0.5.0-eduroam.$((GITHUB_RUN_NUMBER + 5))"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.21.1'
+          package-manager-cache: false
+      - name: Build device UI and run unit tests
+        working-directory: frontend/jetkvm-ui
+        run: |
+          HUSKY=0 npm ci
+          npm run build:device -- --outDir dist-p4
+          npm run test:unit
+      - name: Build ESP32-P4 Wi-Fi firmware and run host tests
+        run: bash tools/mini_w/build.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: mini-w
+          path: release/
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+
+  sign:
+    needs: build
+    if: github.repository == 'zzxzzk115/jetkvm-mini' && github.ref == 'refs/heads/eduroam'
+    environment: firmware-signing
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: mini-w
+          path: release
+      - name: Check release inputs
+        run: |
+          cmp components/jetkvm_ota/fork-release.asc release/fork-release.asc
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libcjson-dev
+          gpg --batch --dearmor --output "$RUNNER_TEMP/public.gpg" release/fork-release.asc
+          python3 - <<'PY'
+          from pathlib import Path
+          from tools.mini_w.package import validate
+          import os, zipfile
+          v = os.environ["VERSION"]
+          image = Path("release/jetkvm-mini.bin").read_bytes()
+          validate(image, v)
+          with zipfile.ZipFile(f"release/JetKVM-Mini-W-{v}-USB.zip") as z:
+              if z.read("firmware/jetkvm-mini.bin") != image:
+                  raise ValueError("USB and OTA images differ")
+          PY
+      - name: Sign the application and USB package
+        working-directory: release
+        env:
+          SIGNING_SUBKEY: ${{ secrets.MINI_W_OTA_SIGNING_SUBKEY }}
+        run: |
+          export GNUPGHOME="$(mktemp -d)"
+          trap 'gpgconf --kill gpg-agent; rm -rf -- "$GNUPGHOME"' EXIT
+          printf '%s' "$SIGNING_SUBKEY" | gpg --batch --import
+          unset SIGNING_SUBKEY
+          for file in jetkvm-mini.bin "JetKVM-Mini-W-$VERSION-USB.zip"; do
+            gpg --batch --pinentry-mode loopback --local-user 'CED55FAB073E0BD41028724A6CAEEDCF202AE85E!' \
+              --digest-algo SHA256 --detach-sign "$file"
+            gpgv --keyring "$RUNNER_TEMP/public.gpg" "$file.sig" "$file"
+          done
+      - name: Verify the signed release with the device verifier
+        run: bash tools/mini_w/check.sh
+      - name: Publish GitHub Release and advance the OTA feed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/mini_w/publish.sh

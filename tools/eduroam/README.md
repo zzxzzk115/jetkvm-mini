@@ -1,13 +1,23 @@
 # JetKVM Mini W 网页直连 eduroam
 
-社区测试版 `0.5.0-eduroam.5`，仅用于无线版 **Mini W**。固件基于 [JetKVM Mini](https://github.com/jetkvm/mini) 的原生管理页面。为了在断网时也能首次配网，新增入口位于设备本机的「设置 → 网络」。厂商托管的 `jetkvm.com/wireless` 蓝牙网页保持原样。
+社区测试版，仅用于无线版 **Mini W**。固件基于 [JetKVM Mini](https://github.com/jetkvm/mini) 的原生管理页面。为了在断网时也能首次配网，新增入口位于设备本机的「设置 → 网络」。厂商托管的 `jetkvm.com/wireless` 蓝牙网页保持原样。
+
+## 更新固件
+
+从原厂或早期社区版（含 `0.5.0-eduroam.5`）首次切换，请先备份，再按下文用 USB 安装 [Releases](https://github.com/zzxzzk115/jetkvm-mini/releases/latest) 中的 `JetKVM-Mini-W-…-USB.zip`。这一步会修改分区。原厂更新服务无法接收本分支的签名包。新固件已包含本地配网网页和 C5 无线镜像。
+
+安装后，打开 **Settings → General → Check for Updates**，确认版本后安装并等待设备自行重启。设备需能通过 HTTPS 访问 `raw.githubusercontent.com`。更新请求只包含公共路径。自动更新沿用设备设置，首次初始化默认开启，可在 General 关闭。高级设置指定版本时填完整系统版本号，例如 `0.5.0-eduroam.6`，仅支持已发布到本通道的版本。手动指定旧版也会验签。除非确实要清除配置，请勿选重置选项。
+
+固件只跟随本 Fork 的 [ota-feed](https://github.com/zzxzzk115/jetkvm-mini/tree/ota-feed)。预发布选项不会切换渠道或取消签名校验。设备检查版本、Mini W 型号、应用大小、分区与预设兼容标记、SHA-256 及 OpenPGP 签名。通过后才切换启动槽，沿用原厂启动确认和回滚。日常 OTA 保留分区表、出厂预设库和更新槽。回滚仅针对主控应用，不能恢复全部设置或保证无线芯片回退。设备无法启动时按下文 USB 恢复。
+
+[固件任务](https://github.com/zzxzzk115/jetkvm-mini/actions/workflows/mini-w.yml) 在 `eduroam` 固件相关改动进入后或手动运行时编译，版本序号为工作流运行号加 5。构建在只读任务中完成。签名环境 `firmware-signing` 仅允许该分支使用专用签名子密钥。固件公钥主指纹为 `47C53CA04E6CDCC27ABC46D489133FBA242DB9F2`，与预设密钥独立。首次安装可先用 GnuPG 核对 `fork-release.asc` 主指纹，导入后用 `gpg --verify <USB.zip.sig> <USB.zip>` 验签。请从可信途径独立核对指纹。
 
 ## 更新预设库
 
 从原厂固件或 `0.5.0-eduroam.4` 及更早版本升级，先按下文完成一次 USB 安装。之后更新学校预设和证书只需打开 Mini W 的 **设置 → 网络 → eduroam → 一键更新预设库**。日常操作无需安装 Python。
 
 1. 浏览器从 [GitHub 更新分支](https://github.com/zzxzzk115/jetkvm-mini/tree/eduroam-feed) 下载签名文件。请使用已登录的设备本地管理页面，打开页面的电脑或手机需能同时访问 Mini W 和 GitHub。更新请求只下载相同的公共文件，不会把账号、密码或院校后缀发送给 GitHub。
-2. 如果设备热点无法上网，先在能联网时保存 [latest.jkc](https://raw.githubusercontent.com/zzxzzk115/jetkvm-mini/eduroam-feed/latest.jkc)，连接热点后点 **导入 .jkc**。本地刷机包内也附有签名文件。`.jkc` 只能在此处导入，请勿用刷机程序写入。
+2. 如果设备热点无法上网，先在能联网时保存 [latest.jkc](https://raw.githubusercontent.com/zzxzzk115/jetkvm-mini/eduroam-feed/latest.jkc)，连接热点后点 **导入 .jkc**。`.jkc` 只能在此处导入，请勿用刷机程序写入。
 3. 看到“更新完成”后即可使用新预设。设备保留现有 Wi-Fi 连接和已保存的认证设置。要让某个账号使用新的证书或服务器，核对学校和服务器后重新输入密码，点击“连接”。更新不自动改写原来的账号记录。
 4. 设备检查版本、出厂库标识、SHA-256 和 ECDSA P-256 签名，通过后只写备用分区，回读校验成功才提交。重复安装不会磨损闪存。旧版、损坏或签名不对的文件会被拒绝。重启后自动选择可验证的最高版本。若两份更新都无法使用，回到出厂库。GitHub 下载地址可能有数分钟缓存。
 
@@ -50,7 +60,7 @@
 ### 刷入前
 
 - **默认只在内存中使用账号密码**，重启或掉电后需再次打开网页配网。Mini W [没有闪存加密和安全启动](https://jetkvm.com/docs/advanced-usage/security)。接触硬件的人能换固件。请勿在公共场所无人看管的设备上保存学校密码。
-- 原厂[自动更新](https://jetkvm.com/docs/advanced-usage/ota-updates)默认开启，可能覆盖此次改动。建议先在可信网络完成设备初始化、设置独立的管理密码，并在测试期间关闭 Settings → General → Auto Update。自行跟进官方安全更新。Mini W 的本地管理网页使用 HTTP，请在设备自己的受控热点或可信网络上加载页面。学校凭据通过本地 WebRTC 数据通道提交。
+- 建议在可信网络完成设备初始化并设置独立的管理密码。Mini W 的本地管理网页使用 HTTP，请在设备自己的受控热点或可信网络上加载页面。学校凭据通过本地 WebRTC 数据通道提交。
 - 本包是 USB 刷写用的多段镜像。刷写会覆盖引导程序、分区表、OTA 选择信息、一个应用分区以及新预设区。**本版改变闪存布局**。两个 6 MiB 应用槽和 NVS 的地址与大小不变，原预留的 LittleFS 分区缩小至 640 KiB，自 0xD00000 起的 3 MiB 分为 1,856 KiB 只读出厂库和两个 608 KiB 更新槽。如果已有固件在这片空间存放文件，刷入会破坏原文件系统。请先完成整片备份。必须将同一包内的分区表、主应用与 eduroam.bin 一起写入，单独 OTA 应用无法安装完整库。不要把单个 `jetkvm-mini.bin` 写到零地址，也不需要单独给 C5 刷机。先准备好[官方 Mini W 恢复镜像和步骤](https://jetkvm.com/docs/advanced-usage/factory-reset-mini)。
 
 ### 1. 准备 Windows 电脑
@@ -100,25 +110,25 @@ try {
 
 ## 可选的蓝牙工具
 
-如需使用自定义 JSON 或蓝牙，发布包仍包含 `client` 和 `profiles`。仅此备用工具需要 Python。普通网页配网无需运行这一步。
+如需使用自定义 JSON 或蓝牙，请在源码的 `tools/eduroam` 目录运行。仅此备用工具需要 Python。普通网页配网无需运行这一步。
 
 ```powershell
 py -3.13 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r .\client\requirements.txt
-.\.venv\Scripts\python.exe .\client\setup_eduroam.py --profile .\profiles\leeds.eap-config
+.\.venv\Scripts\python.exe -m pip install -r .\requirements.txt
+.\.venv\Scripts\python.exe .\setup_eduroam.py --profile .\profiles\leeds.eap-config
 ```
 
 蓝牙方式需要在设备菜单选择 Set up Wi-Fi，按提示输入六位配网码。可用 `--check` 做离线检查，也可以用 `--forget` 清除原有记录。
 
 ## 源码与复现
 
-源码基于 [jetkvm/mini 的 8341fc9](https://github.com/jetkvm/mini/tree/8341fc93493d8d941c3b92edc9a6d523716b76bf)。发布包的 `jetkvm-mini-eduroam-update.patch` 包括 C5 压缩镜像。使用已修改的工作区时不必重复应用。用新的 Git 副本时，在对应提交上执行 `git apply --binary <补丁路径>`。建议使用支持符号链接的检出环境，确保 `frontend/jetkvm-ui/public/sse.html` 正确指向实际网页。
+源码基于 [jetkvm/mini 的 8341fc9](https://github.com/jetkvm/mini/tree/8341fc93493d8d941c3b92edc9a6d523716b76bf)。从对应的固件发布标签检出源码，已包含 C5 压缩镜像。建议使用支持符号链接的检出环境，确保 `frontend/jetkvm-ui/public/sse.html` 正确指向实际网页。
 
 主控使用 ESP-IDF 6.0.2。如果在 Windows 解压源码后发现 `frontend/jetkvm-ui/public/sse.html` 内容只有一行相对路径，请在构建前用 `frontend/internal/logging/sse.html` 的内容替换该文本文件。若已经是有效的符号链接则无需替换。在仓库根目录按上游说明先编译前端，以下为 Bash 示例。
 
 ```bash
 (cd frontend/jetkvm-ui && HUSKY=0 npm ci && npm run build:device -- --outDir dist-p4)
-idf.py -B build-wifi -DJETKVM_BOARD_VARIANT=wifi -DPROJECT_VER=0.5.0-eduroam.5 -DCMAKE_NINJA_FORCE_RESPONSE_FILE=ON build
+idf.py -B build-wifi -DJETKVM_BOARD_VARIANT=wifi -DPROJECT_VER=0.5.0-eduroam.6 -DCMAKE_NINJA_FORCE_RESPONSE_FILE=ON build
 python tools/eduroam/bundle_client.py artifacts/eduroam-update/client
 python -m pip install -r tools/eduroam/requirements.txt
 python tools/eduroam/test_setup.py
