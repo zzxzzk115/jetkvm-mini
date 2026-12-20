@@ -1,0 +1,67 @@
+name: eduroam catalog
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      priority_only:
+        description: 'Check new, priority and expiring profiles only'
+        required: true
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: eduroam-publish
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.repository == 'zzxzzk115/jetkvm-mini' && github.ref == 'refs/heads/eduroam'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Validate tooling and download previous snapshot
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          source "$RUNNER_TEMP/venv/bin/activate"
+          python -m pip install --only-binary=:all: cryptography==51.0.1
+          echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+          python tools/eduroam/test_catalog.py
+          git fetch --no-tags --depth=1 origin refs/heads/eduroam-feed
+          git show FETCH_HEAD:latest.jkc > "$RUNNER_TEMP/previous.jkc"
+      - name: Check public CAT profiles
+        env:
+          PRIORITY: ${{ vars.EDUROAM_PRIORITY }}
+          PRIORITY_ONLY: ${{ inputs.priority_only || false }}
+        run: python tools/eduroam/refresh_catalog.py "$RUNNER_TEMP/previous.jkc" "$RUNNER_TEMP/catalog.json"
+      - name: Sign and verify
+        env:
+          CATALOG_SIGNING_KEY: ${{ secrets.CATALOG_SIGNING_KEY }}
+        run: |
+          if test -f "$RUNNER_TEMP/catalog.json"; then
+            python tools/eduroam/catalog_update.py --input "$RUNNER_TEMP/catalog.json" --output "$RUNNER_TEMP/latest.jkc"
+          fi
+      - name: Publish changed snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if test -f "$RUNNER_TEMP/latest.jkc"; then
+            python - <<'PY'
+          import base64, json, os, pathlib, subprocess
+          data = (pathlib.Path(os.environ["RUNNER_TEMP"]) / "latest.jkc").read_bytes()
+          previous = subprocess.check_output(["git", "rev-parse", "FETCH_HEAD:latest.jkc"], text=True).strip()
+          payload = dict(message="Refresh public eduroam presets", branch="eduroam-feed", sha=previous,
+                         content=base64.b64encode(data).decode())
+          subprocess.run(["gh", "api", "-X", "PUT", "repos/" + os.environ["GITHUB_REPOSITORY"] +
+                          "/contents/latest.jkc", "--input", "-", "--jq", ".commit.html_url"],
+                         input=json.dumps(payload), text=True, check=True)
+          PY
+          fi

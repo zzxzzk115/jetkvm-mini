@@ -1,0 +1,10 @@
+# Name,   Type, SubType, Offset,  Size, Flags
+phy_init, data, phy,     0xf000,  0x1000,
+ota_0,    app,  ota_0,   0x10000, 0x600000,
+ota_1,    app,  ota_1,   0x610000, 0x600000,
+otadata,  data, ota,     0xC10000, 0x2000,
+nvs,      data, nvs,     0xC20000, 0x40000,
+storage,  data, littlefs,0xC60000, 0x0A0000,
+eduroam,  data, 0x40,    0xD00000, 0x1D0000, readonly
+edu_a,    data, 0x41,    0xED0000, 0x098000,
+edu_b,    data, 0x41,    0xF68000, 0x098000,
