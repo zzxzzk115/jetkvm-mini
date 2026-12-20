@@ -6,7 +6,7 @@
 
 从原厂或早期社区版（含 `0.5.0-eduroam.5`）首次切换，请先备份，再按下文用 USB 安装 [Releases](https://github.com/zzxzzk115/jetkvm-mini/releases/latest) 中的 `JetKVM-Mini-W-…-USB.zip`。这一步会修改分区。原厂更新服务无法接收本分支的签名包。新固件已包含本地配网网页和 C5 无线镜像。
 
-安装后，打开 **Settings → General → Check for Updates**，确认版本后安装并等待设备自行重启。设备需能通过 HTTPS 访问 `raw.githubusercontent.com`。更新请求只包含公共路径。自动更新沿用设备设置，首次初始化默认开启，可在 General 关闭。高级设置指定版本时填完整系统版本号，例如 `0.5.0-eduroam.6`，仅支持已发布到本通道的版本。手动指定旧版也会验签。除非确实要清除配置，请勿选重置选项。
+安装后，打开 **Settings → General → Check for Updates**，确认版本后安装并等待设备自行重启。设备需能通过 HTTPS 访问 `raw.githubusercontent.com`。更新请求只包含公共路径。自动更新沿用设备设置，首次初始化默认开启，可在 General 关闭。高级设置指定版本时填完整系统版本号，例如 `0.5.0-eduroam.7`，仅支持已发布到本通道的版本。首次发布为 `.7`，压缩包旧说明举例的 `.6` 未发布。手动指定旧版也会验签。除非确实要清除配置，请勿选重置选项。
 
 固件只跟随本 Fork 的 [ota-feed](https://github.com/zzxzzk115/jetkvm-mini/tree/ota-feed)。预发布选项不会切换渠道或取消签名校验。设备检查版本、Mini W 型号、应用大小、分区与预设兼容标记、SHA-256 及 OpenPGP 签名。通过后才切换启动槽，沿用原厂启动确认和回滚。日常 OTA 保留分区表、出厂预设库和更新槽。回滚仅针对主控应用，不能恢复全部设置或保证无线芯片回退。设备无法启动时按下文 USB 恢复。
 
@@ -14,7 +14,7 @@
 
 ## 更新预设库
 
-从原厂固件或 `0.5.0-eduroam.4` 及更早版本升级，先按下文完成一次 USB 安装。之后更新学校预设和证书只需打开 Mini W 的 **设置 → 网络 → eduroam → 一键更新预设库**。日常操作无需安装 Python。
+仅更新预设库时，`0.5.0-eduroam.5` 已可使用网页更新。要启用固件 OTA，仍需按上文完成首次 USB 安装。更新学校预设和证书只需打开 Mini W 的 **设置 → 网络 → eduroam → 一键更新预设库**。日常操作无需安装 Python。
 
 1. 浏览器从 [GitHub 更新分支](https://github.com/zzxzzk115/jetkvm-mini/tree/eduroam-feed) 下载签名文件。请使用已登录的设备本地管理页面，打开页面的电脑或手机需能同时访问 Mini W 和 GitHub。更新请求只下载相同的公共文件，不会把账号、密码或院校后缀发送给 GitHub。
 2. 如果设备热点无法上网，先在能联网时保存 [latest.jkc](https://raw.githubusercontent.com/zzxzzk115/jetkvm-mini/eduroam-feed/latest.jkc)，连接热点后点 **导入 .jkc**。`.jkc` 只能在此处导入，请勿用刷机程序写入。
@@ -128,7 +128,7 @@ py -3.13 -m venv .venv
 
 ```bash
 (cd frontend/jetkvm-ui && HUSKY=0 npm ci && npm run build:device -- --outDir dist-p4)
-idf.py -B build-wifi -DJETKVM_BOARD_VARIANT=wifi -DPROJECT_VER=0.5.0-eduroam.6 -DCMAKE_NINJA_FORCE_RESPONSE_FILE=ON build
+idf.py -B build-wifi -DJETKVM_BOARD_VARIANT=wifi -DPROJECT_VER=0.5.0-eduroam.7 -DCMAKE_NINJA_FORCE_RESPONSE_FILE=ON build
 python tools/eduroam/bundle_client.py artifacts/eduroam-update/client
 python -m pip install -r tools/eduroam/requirements.txt
 python tools/eduroam/test_setup.py
