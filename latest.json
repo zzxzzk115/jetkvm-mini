@@ -1,0 +1,7 @@
+{
+  "systemVersion": "0.5.0-eduroam.7",
+  "systemHash": "ba4af7b8b6156ef63afc0b2463042052aaa8986eab84a2465584687ecd2aab3d",
+  "systemSize": 5941120,
+  "systemUrl": "https://raw.githubusercontent.com/zzxzzk115/jetkvm-mini/ota-feed/0.5.0-eduroam.7/jetkvm-mini.bin",
+  "systemSigUrl": "https://raw.githubusercontent.com/zzxzzk115/jetkvm-mini/ota-feed/0.5.0-eduroam.7/jetkvm-mini.bin.sig"
+}
