@@ -82,7 +82,10 @@ const server = await createServer({
 let browser;
 try {
   await server.listen();
-  browser = await chromium.launch({ executablePath: process.env.EDGE_BIN, headless: true });
+  browser = await chromium.launch({
+    executablePath: process.env.EDGE_BIN || process.env.CHROME_BIN,
+    headless: true,
+  });
   const page = await browser.newPage({ viewport: { width: 960, height: 808 } });
   page.setDefaultTimeout(20000);
   const url = server.resolvedUrls.local[0];
