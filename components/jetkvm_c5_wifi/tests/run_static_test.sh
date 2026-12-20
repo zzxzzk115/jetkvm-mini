@@ -4,6 +4,8 @@ set -euo pipefail
 component_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 python3 "$component_dir/tests/test_credentials_static.py"
 python3 "$component_dir/tests/test_credential_cleanup.py"
+python3 "$component_dir/tests/test_eduroam_eap.py"
+python3 "$component_dir/tests/test_eduroam_web.py"
 python3 "$component_dir/tests/test_band_transition.py"
 python3 "$component_dir/tests/test_band_rollback.py"
 python3 "$component_dir/tests/test_reset_completion.py"

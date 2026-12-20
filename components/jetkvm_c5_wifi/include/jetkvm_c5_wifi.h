@@ -16,6 +16,7 @@ void jetkvm_c5_wifi_pause_link_details(bool paused);
 bool jetkvm_c5_wifi_scan_networks(bool refresh, jetkvm_wifi_scan_t *scan, void *ctx);
 const char *jetkvm_c5_wifi_save_network(const jetkvm_wifi_network_request_t *request,
                                         bool *connecting, void *ctx);
+const char *jetkvm_c5_wifi_save_eduroam(const jetkvm_eduroam_request_t *request);
 const char *jetkvm_c5_wifi_remove_network(const char *ssid, void *ctx);
 const char *jetkvm_c5_wifi_connect_network(const char *ssid, void *ctx);
 

@@ -1,0 +1,12 @@
+diff --git a/managed_components/espressif__network_provisioning/src/manager.c b/managed_components/espressif__network_provisioning/src/manager.c
+--- a/managed_components/espressif__network_provisioning/src/manager.c
++++ b/managed_components/espressif__network_provisioning/src/manager.c
+@@ -1255,5 +1255,8 @@
+ esp_err_t network_prov_mgr_configure_wifi_sta(wifi_config_t *wifi_cfg)
+ {
++    if (wifi_cfg && memcmp(wifi_cfg->sta.ssid, "eduroam", sizeof("eduroam")) == 0) {
++        return ESP_ERR_NOT_SUPPORTED;
++    }
+     if (!prov_ctx_lock) {
+         ESP_LOGE(TAG, "Provisioning manager not initialized");
+         return ESP_ERR_INVALID_STATE;

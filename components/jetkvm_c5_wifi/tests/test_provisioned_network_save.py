@@ -65,6 +65,8 @@ static char saved_password[65];
 static const char *removal_during_save;
 static const char *c5_remove_network(const char *ssid, bool keep_last);
 static esp_err_t c5_save_networks_locked(const wifi_network_list_t *list) {(void)list; return ESP_OK;}
+static bool eduroam_ssid(const uint8_t *s, size_t n) { (void)s; (void)n; return false; }
+static esp_err_t c5_eduroam_store_locked(const void *p) { (void)p; return ESP_OK; }
 static wifi_network_list_result_t wifi_network_list_forget(wifi_network_list_t *list, const uint8_t *ssid, size_t length)
 {
     if (strlen(list->ssid) != length || memcmp(list->ssid, ssid, length) != 0) return WIFI_NETWORK_LIST_NOT_FOUND;

@@ -7,7 +7,7 @@ set(WEB_APP_DIST_DIR "${WEB_APP_DEFAULT_DIST_DIR}" CACHE PATH
 # dependencies. Defer asset discovery and target creation to the real configure
 # pass; CONFIGURE_DEPENDS and build targets are not valid during that scan.
 if(CMAKE_BUILD_EARLY_EXPANSION)
-    idf_component_register(REQUIRES esp_http_server jetkvm_access)
+    idf_component_register(REQUIRES esp_http_server jetkvm_access PRIV_REQUIRES esp_partition mbedtls esp_timer)
     return()
 endif()
 
@@ -37,10 +37,11 @@ if(EXISTS "${WEB_APP_DIST_DIR}/index.html")
     add_custom_target(web_app_embedded_pack DEPENDS "${WEB_APP_PACK_BIN}")
 
     idf_component_register(
-        SRCS "web_app.c" "web_app_pack.c"
+        SRCS "web_app.c" "web_app_pack.c" "eduroam_update.c"
         INCLUDE_DIRS "include"
         PRIV_INCLUDE_DIRS "private_include"
         REQUIRES esp_http_server jetkvm_access
+        PRIV_REQUIRES esp_partition mbedtls esp_timer
     )
     target_add_binary_data(${COMPONENT_LIB} "${WEB_APP_PACK_BIN}" BINARY)
     add_dependencies(${COMPONENT_LIB} web_app_embedded_pack)

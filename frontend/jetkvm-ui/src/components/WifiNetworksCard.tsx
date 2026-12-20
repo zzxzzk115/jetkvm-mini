@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { LuLock, LuPlus, LuTrash2 } from "react-icons/lu";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { LuGraduationCap, LuLock, LuPlus, LuTrash2 } from "react-icons/lu";
 
 import { cx } from "@/cva.config";
 import notifications from "@/notifications";
@@ -13,6 +13,9 @@ import WifiBandCard from "@components/WifiBandCard";
 import { useRTCStore } from "@hooks/stores";
 import { useJsonRpc } from "@hooks/useJsonRpc";
 import { m } from "@localizations/messages";
+import { getLocale } from "@localizations/runtime.js";
+
+const EduroamDialog = lazy(() => import("@/eduroam/EduroamDialog"));
 
 interface SavedNetwork {
   ssid: string;
@@ -22,6 +25,7 @@ interface SavedNetwork {
 }
 interface WifiSettings {
   available: boolean;
+  access_point: boolean;
   connected: boolean;
   applying: boolean;
   switching: boolean;
@@ -112,6 +116,7 @@ export default function WifiNetworksCard({ onSwitched }: { onSwitched?: () => vo
   const [settings, setSettings] = useState<WifiSettings | null>(null);
   const [scan, setScan] = useState<ScanResult>({ scanning: false, networks: [] });
   const [form, setForm] = useState<NetworkForm | null>(null);
+  const [campus, setCampus] = useState(false);
   const [showErrors, setShowErrors] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -205,6 +210,11 @@ export default function WifiNetworksCard({ onSwitched }: { onSwitched?: () => vo
     setForm(value => (value ? { ...value, ...change } : value));
   };
   const openForm = (value: NetworkForm) => {
+    if (value.ssid === "eduroam") {
+      setForm(null);
+      setCampus(true);
+      return;
+    }
     setShowErrors(false);
     setFormError(null);
     setForm(value);
@@ -221,6 +231,7 @@ export default function WifiNetworksCard({ onSwitched }: { onSwitched?: () => vo
 
   const save = () => {
     if (!form || pending) return;
+    if (form.ssid === "eduroam") return openForm(form);
     if (!form.manual && !form.editing && form.ssid === "") {
       setFormError(m.wifi_networks_pick());
       return;
@@ -308,6 +319,22 @@ export default function WifiNetworksCard({ onSwitched }: { onSwitched?: () => vo
 
   return (
     <div className="space-y-4" data-testid="wifi-networks-settings">
+      {campus && (
+        <Suspense fallback={<p aria-busy="true">eduroam…</p>}>
+          <EduroamDialog
+            accessPoint={settings.access_point}
+            onClose={() => setCampus(false)}
+            onSaved={() => {
+              setCampus(false);
+              switchingNetwork("eduroam");
+              if (settings.access_point) {
+                sessionClosed.current = true;
+                window.dispatchEvent(new Event("jetkvm-network-reconnect"));
+              }
+            }}
+          />
+        </Suspense>
+      )}
       <div className="flex items-center justify-between gap-x-8">
         <SettingsSectionHeader
           title={m.wifi_networks_title()}
@@ -325,6 +352,26 @@ export default function WifiNetworksCard({ onSwitched }: { onSwitched?: () => vo
       </div>
       <Card>
         <div className="w-full divide-y divide-slate-700/30 dark:divide-slate-600/30">
+          {!networks.some(network => network.ssid === "eduroam") && (
+            <div className="flex items-center gap-3 p-3">
+              <LuGraduationCap className="size-5 shrink-0 text-accent" />
+              <div className="min-w-0 flex-1">
+                <p className="text-sm font-semibold text-ink">eduroam</p>
+                <p className="text-[13px] text-ink-muted">
+                  {getLocale().startsWith("zh")
+                    ? "使用学校账号自动匹配配置"
+                    : "Find a profile with your institutional username"}
+                </p>
+              </div>
+              <Button
+                size="SM"
+                theme="light"
+                disabled={full || busy}
+                text={getLocale().startsWith("zh") ? "设置" : "Set up"}
+                onClick={() => setCampus(true)}
+              />
+            </div>
+          )}
           {networks.map(network => (
             <div key={network.ssid} className="flex items-center justify-between gap-x-2 p-3">
               <div className="min-w-0 space-y-0.5">
@@ -348,7 +395,13 @@ export default function WifiNetworksCard({ onSwitched }: { onSwitched?: () => vo
                   type="button"
                   size="XS"
                   theme="light"
-                  text={m.wifi_networks_change_password()}
+                  text={
+                    network.ssid === "eduroam"
+                      ? getLocale().startsWith("zh")
+                        ? "编辑配置"
+                        : "Edit profile"
+                      : m.wifi_networks_change_password()
+                  }
                   disabled={busy}
                   onClick={() =>
                     openForm({
@@ -370,7 +423,11 @@ export default function WifiNetworksCard({ onSwitched }: { onSwitched?: () => vo
                   theme="danger"
                   LeadingIcon={LuTrash2}
                   aria-label={m.wifi_networks_remove()}
-                  disabled={networks.length <= 1 || busy}
+                  disabled={
+                    (networks.length <= 1 &&
+                      !(network.ssid === "eduroam" && settings.access_point)) ||
+                    busy
+                  }
                   onClick={() => setRemoving(network)}
                 />
               </div>
@@ -433,12 +490,14 @@ export default function WifiNetworksCard({ onSwitched }: { onSwitched?: () => vo
                               : "hover:bg-slate-50 dark:hover:bg-slate-800",
                           )}
                           onClick={() =>
-                            update({
-                              manual: false,
-                              ssid: network.ssid,
-                              secure: network.secure,
-                              password: "",
-                            })
+                            network.ssid === "eduroam"
+                              ? openForm({ ...emptyForm, ssid: "eduroam" })
+                              : update({
+                                  manual: false,
+                                  ssid: network.ssid,
+                                  secure: network.secure,
+                                  password: "",
+                                })
                           }
                         >
                           <span className="truncate text-slate-900 dark:text-slate-100">
@@ -480,7 +539,7 @@ export default function WifiNetworksCard({ onSwitched }: { onSwitched?: () => vo
                   onChange={event => update({ ssid: event.target.value })}
                 />
               )}
-              {passwordShown && (
+              {passwordShown && shownForm.ssid !== "eduroam" && (
                 <InputFieldWithLabel
                   size="SM"
                   type="password"

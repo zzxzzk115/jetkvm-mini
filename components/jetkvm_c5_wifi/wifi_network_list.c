@@ -1,4 +1,5 @@
 #include "wifi_network_list.h"
+#include "wifi_eduroam.h"
 
 #include <string.h>
 
@@ -145,6 +146,27 @@ bool wifi_network_security_matches(wifi_network_security_t security, bool has_pa
                         : security == WIFI_NETWORK_SECURITY_OPEN;
 }
 
+bool wifi_saved_network_matches(const wifi_saved_network_t *item, wifi_network_security_t security)
+{
+    if (item->eduroam || eduroam_ssid(item->ssid, item->ssid_len)) {
+        return item->eduroam && eduroam_ssid(item->ssid, item->ssid_len) &&
+               security == WIFI_NETWORK_SECURITY_ENTERPRISE;
+    }
+    return wifi_network_security_matches(security, item->password_len > 0U);
+}
+
+bool wifi_network_list_add_eduroam(wifi_network_list_t *list)
+{
+    const uint8_t *ssid = (const uint8_t *)EDUROAM_SSID;
+    if (wifi_network_list_upsert(list, ssid, EDUROAM_SSID_LEN, NULL, 0) != WIFI_NETWORK_LIST_OK)
+        return false;
+    wifi_saved_network_t *item = &list->items[wifi_network_list_find(list, ssid, EDUROAM_SSID_LEN)];
+    item->eduroam = 1;
+    item->joined = 0;
+    item->hidden = 0;
+    return true;
+}
+
 size_t wifi_network_list_candidates(const wifi_network_list_t *list,
                                     const wifi_network_seen_t *seen,
                                     size_t seen_count,
@@ -164,8 +186,7 @@ size_t wifi_network_list_candidates(const wifi_network_list_t *list,
         if (index < 0) continue;
         /* An AP with the saved name but other security cannot be joined with
          * the saved password (or its absence). */
-        if (!wifi_network_security_matches(seen[i].security,
-                                           list->items[index].password_len > 0U)) continue;
+        if (!wifi_saved_network_matches(&list->items[index], seen[i].security)) continue;
         if (!visible[index] || seen[i].rssi > best[index]) {
             best[index] = seen[i].rssi;
             channel[index] = seen[i].channel;

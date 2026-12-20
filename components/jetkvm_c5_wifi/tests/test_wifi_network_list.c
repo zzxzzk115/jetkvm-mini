@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "wifi_network_list.h"
+#include "wifi_eduroam.h"
 
 #define S(text) (const uint8_t *)(text), strlen(text)
 
@@ -364,8 +365,53 @@ static void test_legacy(void)
     assert(!wifi_network_list_from_legacy(&list, ssid, password) && list.count == 0);
 }
 
+static void test_eduroam(void)
+{
+    static const char ca[] = "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----\n";
+    eduroam_profile_t profile = {.tag = EDUROAM_RPC, .timestamp = 1800000000,
+        .username = "test@campus.example", .password = "example", .outer = "anon@campus.example",
+        .server = "auth.campus.example", .method = EDU_PEAP_MSCHAPV2, .ca_size = sizeof(ca)};
+    memcpy(profile.ca, ca, sizeof(ca));
+    assert(eduroam_valid(&profile));
+    strcpy(profile.username, "abc@other.example");
+    strcpy(profile.outer, "anonymous@other.example");
+    assert(eduroam_valid(&profile));
+    strcpy(profile.server, "*.campus.example");
+    assert(!eduroam_valid(&profile));
+    strcpy(profile.server, "auth.other.example");
+    assert(eduroam_valid(&profile));
+    profile.method = EDU_TTLS_EAP_MSCHAPV2;
+    assert(eduroam_valid(&profile));
+    profile.method = 5;
+    assert(!eduroam_valid(&profile));
+    profile.method = EDU_TTLS_PAP;
+    profile.ca_size--;
+    assert(!eduroam_valid(&profile));
+    profile.ca_size++;
+    memset(profile.password, 'a', sizeof(profile.password));
+    assert(!eduroam_valid(&profile));
+    eduroam_wipe(&profile, sizeof(profile));
+    assert(!eduroam_valid(&profile));
+
+    wifi_network_list_t list;
+    wifi_network_list_init(&list);
+    assert(wifi_network_list_add_eduroam(&list));
+    assert(wifi_network_list_add_eduroam(&list) && list.count == 1);
+    wifi_network_seen_t ap[] = {seen("eduroam", -10, 1), seen("eduroam", -20, 6),
+                                seen("eduroam", -60, 40), seen("other", -15, 11)};
+    ap[1].security = WIFI_NETWORK_SECURITY_PSK;
+    ap[2].security = ap[3].security = WIFI_NETWORK_SECURITY_ENTERPRISE;
+    wifi_network_candidate_t out[2];
+    assert(wifi_network_list_candidates(&list, ap, 2, out, 2) == 0);
+    assert(wifi_network_list_candidates(&list, ap, 4, out, 2) == 1);
+    assert(out[0].channel == 40 && out[0].other_band_channel == 0);
+    list.items[0].eduroam = 0;
+    assert(wifi_network_list_candidates(&list, ap, 4, out, 2) == 0);
+}
+
 int main(void)
 {
+    test_eduroam();
     test_upsert_replaces_password_without_duplicate();
     test_joined();
     test_hidden();

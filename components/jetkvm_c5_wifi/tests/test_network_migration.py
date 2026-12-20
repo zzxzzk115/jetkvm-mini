@@ -26,6 +26,12 @@ stub = r'''
 #include <stdio.h>
 #include <string.h>
 #include "wifi_network_list.h"
+#include "wifi_eduroam.h"
+#include <stdlib.h>
+#define C5_EDUROAM_KEY "eduroam_v2"
+#define ESP_ERR_NO_MEM 0x101
+static eduroam_profile_t s_eduroam;
+static bool s_eduroam_rejected, s_eduroam_join_pending;
 typedef int esp_err_t;
 typedef int nvs_handle_t;
 #define ESP_OK 0
@@ -48,12 +54,11 @@ static wifi_network_list_t s_networks;
 static int xSemaphoreTake(void *l, int t) {(void)l;(void)t;return 1;}
 static void xSemaphoreGive(void *l) {(void)l;}
 
-/* Two keys, each an optional blob. */
-static struct { const char *key; uint8_t data[1024]; size_t length; bool present; } store[2] = {
-    {.key = "networks"}, {.key = "sta_cfg"},
+static struct { const char *key; uint8_t data[sizeof(eduroam_profile_t)]; size_t length; bool present; } store[4] = {
+    {.key = "networks"}, {.key = "sta_cfg"}, {.key = C5_EDUROAM_KEY}, {.key = "leeds_v1"},
 };
 static int commits, fail_set;
-static int slot(const char *key) {for (int i = 0; i < 2; ++i) if (!strcmp(store[i].key, key)) return i; assert(0); return -1;}
+static int slot(const char *key) {for (int i = 0; i < 4; ++i) if (!strcmp(store[i].key, key)) return i; assert(0); return -1;}
 static int nvs_open(const char *n, int mode, int *h) {(void)n;(void)mode;*h=1;return 0;}
 static void nvs_close(int h) {(void)h;}
 static int nvs_commit(int h) {(void)h;commits++;return 0;}
@@ -191,7 +196,31 @@ int main(void)
     memset(&s_networks, 0, sizeof(s_networks));
     assert(c5_load_networks() == ESP_OK && s_networks.items[0].joined && s_networks.items[0].hidden);
 
-    puts("C5 saved network load, sta_cfg migration, join record and hidden mark: PASS");
+    static const char ca[] = "-----BEGIN CERTIFICATE-----\nabc\n-----END CERTIFICATE-----\n";
+    eduroam_profile_t profile = {.tag = EDUROAM_RPC, .timestamp = 1800000000,
+        .username = "test@campus.example", .password = "example", .outer = "anon@campus.example",
+        .server = "auth.campus.example", .method = EDU_PEAP_MSCHAPV2, .ca_size = sizeof(ca)};
+    memcpy(profile.ca, ca, sizeof(ca));
+    store[3].present = true;
+    assert(c5_eduroam_store_locked(&profile) == ESP_OK && !store[2].present && !store[3].present);
+    assert(c5_load_networks() == ESP_OK && s_networks.count == 1 && !s_eduroam.tag);
+    profile.remember = 1;
+    assert(c5_eduroam_store_locked(&profile) == ESP_OK && store[2].present);
+    assert(c5_load_networks() == ESP_OK && s_networks.count == 2);
+    assert(!strcmp(s_eduroam.server, profile.server) && !strcmp(s_eduroam.ca, ca));
+    assert(store[2].length == eduroam_size(&profile));
+    store[2].length--;
+    assert(c5_load_networks() == ESP_OK && s_networks.count == 1 && !s_eduroam.tag);
+    store[2].length++;
+    assert(c5_load_networks() == ESP_OK && s_networks.count == 2);
+    assert(s_networks.items[1].eduroam && s_networks.items[1].password_len == 0);
+    assert(c5_save_networks_locked(&s_networks) == ESP_OK);
+    assert(wifi_network_list_decode(&stored, store[0].data, store[0].length));
+    assert(stored.count == 1 && !stored.items[0].eduroam);
+    assert(c5_eduroam_store_locked(NULL) == ESP_OK && !store[2].present);
+    assert(!s_eduroam.password[0] && !s_eduroam.username[0]);
+    assert(c5_load_networks() == ESP_OK && s_networks.count == 1);
+    puts("C5 saved network load, sta_cfg migration, eduroam opt-in and removal: PASS");
     return 0;
 }
 '''
@@ -200,6 +229,8 @@ with tempfile.TemporaryDirectory() as directory:
     path = Path(directory)
     (path / 'test.c').write_text(
         stub + function('static esp_err_t c5_load_networks(void)') +
+        function('static esp_err_t c5_write_personal_list(') +
+        function('static esp_err_t c5_eduroam_store_locked(') +
         function('static esp_err_t c5_save_networks_locked(const wifi_network_list_t *list)') +
         function('static void c5_mark_joined(const wifi_saved_network_t *network)') + test)
     subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror',

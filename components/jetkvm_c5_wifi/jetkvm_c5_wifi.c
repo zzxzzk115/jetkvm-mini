@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "driver/gpio.h"
 #include "esp32_sdio_port.h"
@@ -40,6 +41,7 @@
 #include "protocomm_security.h"
 #include "wifi_access_point.h"
 #include "wifi_join_failure.h"
+#include "wifi_eduroam.h"
 #include "wifi_network_list.h"
 
 /* The web UI list keeps the strongest 32 SSIDs; saved networks are
@@ -93,6 +95,7 @@
 
 #define C5_PROV_NVS_NAMESPACE "wifi_prov"
 #define C5_PROV_NVS_NETWORKS_KEY "networks"
+#define C5_EDUROAM_KEY "eduroam_v2"
 /* Single-network record of older firmware, moved into the list on boot. */
 #define C5_PROV_NVS_STA_KEY "sta_cfg"
 #define C5_PROV_NVS_C5_CLEARED_KEY "c5_clean"
@@ -168,8 +171,8 @@ static const c5_release_segment_t c5_release_segments[] = {
     {
         .name = "network adapter",
         .flash_offset = 0x20000,
-        .raw_size = 1267936,
-        .raw_md5 = (const uint8_t *)"b7934a97930fc6a5c2b1f300dfa22a4d",
+        .raw_size = 1437952,
+        .raw_md5 = (const uint8_t *)"c47694a17208db5e0026f44c337498fd",
         .compressed_start = c5_network_adapter_zlib_start,
         .compressed_end = c5_network_adapter_zlib_end,
     },
@@ -209,6 +212,12 @@ static char s_current_ssid[WIFI_NETWORK_SSID_MAX + 1U];
  * s_networks_lock, which is also held across the NVS write of the list. */
 static SemaphoreHandle_t s_networks_lock;
 static wifi_network_list_t s_networks;
+static EXT_RAM_BSS_ATTR eduroam_profile_t s_eduroam;
+static EXT_RAM_BSS_ATTR eduroam_rx_t s_eduroam_rx;
+static bool s_eduroam_join_pending;
+static bool s_eduroam_after_ap;
+static bool s_eduroam_active;
+static bool s_eduroam_rejected;
 static EXT_RAM_BSS_ATTR jetkvm_wifi_scan_t s_scan_cache;
 /* A hash of each name the last completed scan listed; the cache keeps only
  * the strongest SSIDs. */
@@ -236,6 +245,7 @@ static wifi_saved_network_t s_connect_request;
 #define C5_NOTIFY_AP_EVENT (1U << 14)
 /* c5_conn_collect handles this one itself; it is never pending. */
 #define C5_NOTIFY_PROV_SAVE (1U << 15)
+#define C5_NOTIFY_EDUROAM (1U << 16)
 /* Requests that end a join, a wait on the current network or a scan. */
 #define C5_NOTIFY_COMMANDS \
     (C5_NOTIFY_BAND | C5_NOTIFY_CONNECT_NOW | C5_NOTIFY_SETUP_START | C5_NOTIFY_AP_START)
@@ -538,7 +548,7 @@ bool jetkvm_c5_wifi_get_settings(jetkvm_wifi_settings_t *settings, void *ctx)
         out->ssid[saved->ssid_len] = '\0';
         out->connected = settings->connected && strcmp(out->ssid, current) == 0;
         /* Passwords stay on the device; the UI only learns whether there is one. */
-        out->secure = saved->password_len > 0U;
+        out->secure = saved->eduroam || saved->password_len > 0U;
         settings->network_count = i + 1U;
     }
     xSemaphoreGive(s_networks_lock);
@@ -905,6 +915,7 @@ static void c5_stop_bt_controller(void)
 static void c5_legacy_copy_write(const uint8_t *ssid, size_t ssid_len,
                                  const uint8_t *password, size_t password_len)
 {
+    if (eduroam_ssid(ssid, ssid_len)) return;
     wifi_sta_config_t copy = {0};
     wifi_sta_config_t stored;
     memcpy(copy.ssid, ssid, ssid_len < sizeof(copy.ssid) ? ssid_len : sizeof(copy.ssid));
@@ -940,6 +951,21 @@ static void c5_legacy_copy_write(const uint8_t *ssid, size_t ssid_len,
     memset(&stored, 0, sizeof(stored));
 }
 
+static esp_err_t c5_write_personal_list(nvs_handle_t handle, const wifi_network_list_t *list)
+{
+    int i = wifi_network_list_find(list, (const uint8_t *)EDUROAM_SSID, EDUROAM_SSID_LEN);
+    if (i < 0) return nvs_set_blob(handle, C5_PROV_NVS_NETWORKS_KEY, list, sizeof(*list));
+    /* Old firmware would join an enterprise placeholder as an open network. */
+    wifi_network_list_t *copy = malloc(sizeof(*copy));
+    if (!copy) return ESP_ERR_NO_MEM;
+    *copy = *list;
+    (void)wifi_network_list_forget(copy, (const uint8_t *)EDUROAM_SSID, EDUROAM_SSID_LEN);
+    esp_err_t err = nvs_set_blob(handle, C5_PROV_NVS_NETWORKS_KEY, copy, sizeof(*copy));
+    eduroam_wipe(copy, sizeof(*copy));
+    free(copy);
+    return err;
+}
+
 static esp_err_t c5_save_networks_locked(const wifi_network_list_t *list)
 {
     nvs_handle_t handle;
@@ -947,7 +973,7 @@ static esp_err_t c5_save_networks_locked(const wifi_network_list_t *list)
     if (error != ESP_OK) {
         return error;
     }
-    error = nvs_set_blob(handle, C5_PROV_NVS_NETWORKS_KEY, list, sizeof(*list));
+    error = c5_write_personal_list(handle, list);
     if (error == ESP_OK) {
         /* A removed network's password does not stay in the copy for older
          * firmware. */
@@ -969,6 +995,34 @@ static esp_err_t c5_save_networks_locked(const wifi_network_list_t *list)
     return error;
 }
 
+static esp_err_t c5_eduroam_store_locked(const eduroam_profile_t *profile)
+{
+    nvs_handle_t handle;
+    esp_err_t err = nvs_open(C5_PROV_NVS_NAMESPACE, NVS_READWRITE, &handle);
+    if (err != ESP_OK) return err;
+    /* The prototype stored credentials without the CA or server identity. */
+    err = nvs_erase_key(handle, "leeds_v1");
+    if (err != ESP_OK && err != ESP_ERR_NVS_NOT_FOUND) {
+        nvs_close(handle);
+        return err;
+    }
+    if (profile && profile->remember) {
+        err = nvs_set_blob(handle, C5_EDUROAM_KEY, profile, eduroam_size(profile));
+    } else {
+        err = nvs_erase_key(handle, C5_EDUROAM_KEY);
+        if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    }
+    if (err == ESP_OK) err = nvs_commit(handle);
+    nvs_close(handle);
+    if (err == ESP_OK) {
+        eduroam_wipe(&s_eduroam, sizeof(s_eduroam));
+        if (profile) s_eduroam = *profile;
+        __atomic_store_n(&s_eduroam_rejected, false, __ATOMIC_RELEASE);
+        __atomic_store_n(&s_eduroam_join_pending, profile != NULL, __ATOMIC_RELEASE);
+    }
+    return err;
+}
+
 /* FNV-1a. A collision only leaves a joined network unmarked, and the check
  * scans after the join then mark it. */
 static uint32_t c5_ssid_hash(const uint8_t *ssid, size_t length)
@@ -987,15 +1041,15 @@ static wifi_network_list_result_t c5_store_network(
     size_t password_len, bool joined, bool replace_oldest, esp_err_t *save_error)
 {
     *save_error = ESP_OK;
+    if (eduroam_ssid(ssid, ssid_len)) return WIFI_NETWORK_LIST_INVALID;
     wifi_network_list_t list;
     xSemaphoreTake(s_networks_lock, portMAX_DELAY);
     list = s_networks;
     wifi_network_list_result_t result = wifi_network_list_upsert(
         &list, ssid, ssid_len, password, password_len);
     if (result == WIFI_NETWORK_LIST_FULL && replace_oldest) {
-        ESP_LOGW(TAG, "Saved Wi-Fi list is full; dropping %.*s",
-                 list.items[0].ssid_len, (const char *)list.items[0].ssid);
-        (void)wifi_network_list_remove(&list, list.items[0].ssid, list.items[0].ssid_len);
+        unsigned oldest = list.items[0].eduroam ? 1U : 0U;
+        (void)wifi_network_list_remove(&list, list.items[oldest].ssid, list.items[oldest].ssid_len);
         result = wifi_network_list_upsert(&list, ssid, ssid_len, password,
                                           password_len);
     }
@@ -1161,6 +1215,13 @@ static esp_err_t c5_load_networks(void)
             error = nvs_commit(handle);
         }
         memset(&legacy, 0, sizeof(legacy));
+    }
+    if (error == ESP_OK) {
+        (void)wifi_network_list_forget(&list, (const uint8_t *)EDUROAM_SSID, EDUROAM_SSID_LEN);
+        size_t bytes = sizeof(s_eduroam);
+        if (nvs_get_blob(handle, C5_EDUROAM_KEY, &s_eduroam, &bytes) != ESP_OK ||
+            bytes != eduroam_size(&s_eduroam) || !eduroam_valid(&s_eduroam) || !s_eduroam.remember ||
+            !wifi_network_list_add_eduroam(&list)) eduroam_wipe(&s_eduroam, sizeof(s_eduroam));
     }
     nvs_close(handle);
 
@@ -1650,6 +1711,9 @@ static int c5_gap_event_listener(struct ble_gap_event *event, void *arg)
         __atomic_store_n(&s_ble_central_connected, false, __ATOMIC_RELEASE);
         jetkvm_board_network_set_wifi_setup(
             __atomic_load_n(&s_provisioning_active, __ATOMIC_ACQUIRE), NULL);
+        eduroam_wipe(&s_eduroam_rx, sizeof(s_eduroam_rx));
+        if (__atomic_load_n(&s_eduroam_join_pending, __ATOMIC_ACQUIRE))
+            c5_conn_notify(C5_NOTIFY_EDUROAM);
         break;
     case BLE_GAP_EVENT_CONN_UPDATE:
         if (event->conn_update.status != 0) {
@@ -1669,8 +1733,50 @@ static int c5_gap_event_listener(struct ble_gap_event *event, void *arg)
     return 0;
 }
 
+/* Called by the connection task only. Do not start another station profile
+ * while the C5 still has a live 802.1X supplicant. */
+static esp_err_t c5_eduroam_disable(void)
+{
+    if (!s_eduroam_active) return ESP_OK;
+    const uint8_t off = 0;
+    esp_err_t err = esp_hosted_send_custom_data(EDUROAM_RPC, &off, 1);
+    if (err == ESP_OK) s_eduroam_active = false;
+    return err;
+}
+
+static esp_err_t c5_eduroam_enable(void)
+{
+    eduroam_profile_t *profile = malloc(sizeof(*profile));
+    if (!profile) return ESP_ERR_NO_MEM;
+    xSemaphoreTake(s_networks_lock, portMAX_DELAY);
+    *profile = s_eduroam;
+    xSemaphoreGive(s_networks_lock);
+    esp_err_t err = ESP_ERR_INVALID_STATE;
+    if (eduroam_valid(profile) &&
+        !__atomic_load_n(&s_eduroam_rejected, __ATOMIC_ACQUIRE)) {
+        time_t now = time(NULL);
+        if (now > profile->timestamp && now < 4102444800LL) profile->timestamp = (uint32_t)now;
+        eduroam_frame_t frame = {.tag = EDUROAM_RPC, .total = eduroam_size(profile)};
+        s_eduroam_active = true;
+        while (frame.offset < frame.total) {
+            size_t n = frame.total - frame.offset;
+            if (n > sizeof(frame.data)) n = sizeof(frame.data);
+            memcpy(frame.data, (const uint8_t *)profile + frame.offset, n);
+            err = esp_hosted_send_custom_data(EDUROAM_RPC, (const uint8_t *)&frame, EDUROAM_PREFIX + n);
+            if (err != ESP_OK) break;
+            frame.offset += n;
+        }
+        eduroam_wipe(&frame, sizeof(frame));
+    }
+    eduroam_wipe(profile, sizeof(*profile));
+    free(profile);
+    return err;
+}
+
 static esp_err_t c5_start_ble_provisioning(void)
 {
+    esp_err_t reset = c5_eduroam_disable();
+    if (reset != ESP_OK) return reset;
     s_pending_station_config_valid = false;
     memset(&s_pending_station_config, 0, sizeof(s_pending_station_config));
 
@@ -1902,6 +2008,7 @@ static void c5_show_failure(const uint8_t *ssid, size_t ssid_len, wifi_join_fail
 static c5_join_result_t c5_join(const wifi_saved_network_t *network, uint8_t channel,
                                 uint8_t other_band_channel, wifi_join_failure_t *failure)
 {
+    const bool eduroam = network->eduroam;
     wifi_config_t config = {0};
     memcpy(config.sta.ssid, network->ssid, network->ssid_len);
     memcpy(config.sta.password, network->password, network->password_len);
@@ -1913,6 +2020,11 @@ static c5_join_result_t c5_join(const wifi_saved_network_t *network, uint8_t cha
      * that advertises the same SSID; WPA-PSK also admits WPA2 and WPA3. */
     config.sta.threshold.authmode = network->password_len > 0U ? WIFI_AUTH_WPA_PSK :
                                                                  WIFI_AUTH_OPEN;
+    if (eduroam) {
+        config.sta.threshold.authmode = WIFI_AUTH_WPA2_ENTERPRISE;
+        config.sta.pmf_cfg.capable = true;
+        memset(config.sta.password, 0, sizeof(config.sta.password));
+    }
     c5_set_current_ssid(network->ssid, network->ssid_len);
     ESP_LOGI(TAG, "Joining Wi-Fi %.*s", network->ssid_len, (const char *)network->ssid);
     char ssid[WIFI_NETWORK_SSID_MAX + 1U] = {0};
@@ -1928,7 +2040,10 @@ static c5_join_result_t c5_join(const wifi_saved_network_t *network, uint8_t cha
         result = C5_JOIN_FAILED;
         why = (wifi_join_failure_t){.kind = WIFI_JOIN_OTHER, .reason = 0};
         c5_conn_clear(C5_NOTIFY_GOT_IP | C5_NOTIFY_DISCONNECTED);
-        esp_err_t error = esp_wifi_set_config(WIFI_IF_STA, &config);
+        esp_err_t error = c5_eduroam_disable();
+        if (eduroam != eduroam_ssid(network->ssid, network->ssid_len)) error = ESP_ERR_INVALID_ARG;
+        if (error == ESP_OK) error = esp_wifi_set_config(WIFI_IF_STA, &config);
+        if (error == ESP_OK && eduroam) error = c5_eduroam_enable();
         if (error == ESP_OK) {
             error = esp_wifi_connect();
         }
@@ -1961,6 +2076,14 @@ static c5_join_result_t c5_join(const wifi_saved_network_t *network, uint8_t cha
         }
         why = wifi_join_failure_from_reason(
             __atomic_load_n(&s_disconnect_reason, __ATOMIC_ACQUIRE));
+        if (eduroam) {
+            if (why.reason == WIFI_REASON_802_1X_AUTH_FAILED ||
+                why.reason == WIFI_REASON_AUTH_FAIL || why.kind == WIFI_JOIN_WRONG_PASSWORD) {
+                __atomic_store_n(&s_eduroam_rejected, true, __ATOMIC_RELEASE);
+                result = C5_JOIN_AUTH;
+            }
+            break;
+        }
         if (attempt == 0U) first_reason = why.reason;
         if (why.kind == WIFI_JOIN_WRONG_PASSWORD) {
             if (attempt > 0U) {
@@ -2006,21 +2129,23 @@ static c5_join_result_t c5_join(const wifi_saved_network_t *network, uint8_t cha
         config.sta.scan_method = WIFI_ALL_CHANNEL_SCAN;
     }
     memset(&config, 0, sizeof(config));
+    if (eduroam && result != C5_JOIN_OK) (void)c5_eduroam_disable();
     if (result == C5_JOIN_OK) {
         jetkvm_board_network_set_wifi_joining(NULL);
         c5_legacy_copy_write(network->ssid, network->ssid_len, network->password,
                              network->password_len);
         c5_mark_joined(network);
     } else if (why.kind != WIFI_JOIN_CANCELLED) {
-        c5_show_failure(network->ssid, network->ssid_len, why);
+        if (eduroam && result == C5_JOIN_AUTH) {
+            jetkvm_board_network_set_wifi_failure("EAP failed\neduroam");
+        } else {
+            c5_show_failure(network->ssid, network->ssid_len, why);
+        }
     }
     if (failure != NULL) *failure = why;
     return result;
 }
 
-/* c5_join sends a PSK (WPA, WPA2 or WPA3 personal) or nothing; other
- * security modes cannot be joined with a saved network. OWE needs no password
- * and counts as open, as in the scan list. */
 static wifi_network_security_t c5_security(wifi_auth_mode_t authmode)
 {
     switch (authmode) {
@@ -2033,6 +2158,10 @@ static wifi_network_security_t c5_security(wifi_auth_mode_t authmode)
     case WIFI_AUTH_WPA3_PSK:
     case WIFI_AUTH_WPA2_WPA3_PSK:
         return WIFI_NETWORK_SECURITY_PSK;
+    case WIFI_AUTH_WPA2_ENTERPRISE:
+    case WIFI_AUTH_WPA2_WPA3_ENTERPRISE:
+    case WIFI_AUTH_WPA3_ENTERPRISE:
+        return WIFI_NETWORK_SECURITY_ENTERPRISE;
     default:
         return WIFI_NETWORK_SECURITY_OTHER;
     }
@@ -2242,7 +2371,7 @@ static size_t c5_scan(wifi_network_list_t *snapshot, wifi_network_candidate_t *c
          * only then. */
         if (target != NULL && target_seen != NULL && ssid_len == target->ssid_len &&
             memcmp(records[i].ssid, target->ssid, ssid_len) == 0 &&
-            wifi_network_security_matches(seen[i].security, target->password_len > 0U)) {
+            wifi_saved_network_matches(target, seen[i].security)) {
             *target_seen = true;
         }
         /* One entry per SSID with its strongest AP, kept sorted by RSSI. */
@@ -2370,9 +2499,43 @@ static esp_err_t c5_saved_handler(uint32_t session_id, const uint8_t *inbuf,
                                   ssize_t inlen, uint8_t **outbuf, ssize_t *outlen,
                                   void *priv_data)
 {
-    (void)session_id;
     (void)priv_data;
     if (inbuf == NULL || inlen <= 0) return c5_saved_error("Empty request", outbuf, outlen);
+    if (inlen >= 4 && memcmp(inbuf, "EDU2", 4) == 0) {
+        eduroam_rx_t *rx = &s_eduroam_rx;
+        if (JETKVM_WIFI_SETUP_LOG_CODE ||
+            __atomic_load_n(&s_pending_station_config_valid, __ATOMIC_ACQUIRE) ||
+            !eduroam_feed(rx, session_id, inbuf, inlen)) {
+            eduroam_wipe(rx, sizeof(*rx));
+            return c5_saved_error("Invalid eduroam data or setup busy", outbuf, outlen);
+        }
+        const uint16_t received = rx->received;
+        const bool complete = received == rx->total;
+        if (complete) {
+            const char *error = NULL;
+            xSemaphoreTake(s_networks_lock, portMAX_DELAY);
+            if (s_networks.count >= WIFI_NETWORK_LIST_MAX &&
+                wifi_network_list_find(&s_networks, (const uint8_t *)EDUROAM_SSID, EDUROAM_SSID_LEN) < 0) {
+                error = "The saved network list is full";
+            } else if (c5_eduroam_store_locked(&rx->profile) != ESP_OK) {
+                error = "Cannot save eduroam profile";
+            } else {
+                (void)wifi_network_list_add_eduroam(&s_networks);
+            }
+            xSemaphoreGive(s_networks_lock);
+            eduroam_wipe(rx, sizeof(*rx));
+            if (error) return c5_saved_error(error, outbuf, outlen);
+            c5_auth_failure_set((const uint8_t *)EDUROAM_SSID, EDUROAM_SSID_LEN, false);
+            jetkvm_board_network_set_wifi_setup_stoppable(true);
+        }
+        cJSON *ack = cJSON_CreateObject();
+        if (ack) {
+            cJSON_AddNumberToObject(ack, "received", received);
+            cJSON_AddBoolToObject(ack, "complete", complete);
+        }
+        return c5_saved_reply(ack, outbuf, outlen);
+    }
+    eduroam_wipe(&s_eduroam_rx, sizeof(s_eduroam_rx));
     cJSON *request = cJSON_ParseWithLength((const char *)inbuf, (size_t)inlen);
     const cJSON *op = cJSON_GetObjectItemCaseSensitive(request, "op");
     const cJSON *ssid = cJSON_GetObjectItemCaseSensitive(request, "ssid");
@@ -2391,6 +2554,7 @@ static esp_err_t c5_saved_handler(uint32_t session_id, const uint8_t *inbuf,
             cJSON_AddItemToArray(names, cJSON_CreateString(name));
         }
         cJSON_AddNumberToObject(reply, "max", WIFI_NETWORK_LIST_MAX);
+        cJSON_AddBoolToObject(reply, "eduroam_v2", !JETKVM_WIFI_SETUP_LOG_CODE);
         memset(&list, 0, sizeof(list));
         if (names == NULL) {
             cJSON_Delete(reply);
@@ -2406,6 +2570,8 @@ static esp_err_t c5_saved_handler(uint32_t session_id, const uint8_t *inbuf,
         int index = c5_saved_find(&list, ssid->valuestring);
         if (index < 0) {
             result = c5_saved_error("This network is not saved", outbuf, outlen);
+        } else if (list.items[index].eduroam) {
+            result = c5_saved_error("Use the eduroam BLE client", outbuf, outlen);
         } else {
             const wifi_saved_network_t *item = &list.items[index];
             wifi_config_t config = {0};
@@ -2546,6 +2712,7 @@ static c5_conn_state_t c5_conn_join_candidates(const wifi_network_list_t *snapsh
     c5_conn_state_t next = C5_CONN_OFFLINE;
     for (size_t i = 0; i < count && (s_conn_pending & C5_NOTIFY_COMMANDS) == 0U; ++i) {
         const wifi_saved_network_t *network = &snapshot->items[candidates[i].index];
+        if (network->eduroam && __atomic_load_n(&s_eduroam_rejected, __ATOMIC_ACQUIRE)) continue;
         c5_join_result_t result = c5_join(network, candidates[i].channel,
                                           candidates[i].other_band_channel, NULL);
         if (result == C5_JOIN_OK || result == C5_JOIN_AUTH) {
@@ -2637,6 +2804,7 @@ static c5_conn_state_t c5_conn_connected(wifi_saved_network_t *current)
     }
 
     /* The link dropped: try the same network a few times before a full scan. */
+    if (current->eduroam) return C5_CONN_SCAN;
     static const uint32_t backoff_ms[] = {2000U, 5000U, 10000U};
     for (size_t i = 0; i < sizeof(backoff_ms) / sizeof(backoff_ms[0]); ++i) {
         if (c5_conn_wait(C5_NOTIFY_COMMANDS | C5_NOTIFY_RESCAN, backoff_ms[i]) != 0U) {
@@ -2779,7 +2947,7 @@ static c5_conn_state_t c5_conn_offline(wifi_saved_network_t *current)
     const TickType_t menu_limit = pdMS_TO_TICKS(C5_MENU_SETUP_IDLE_MS);
     /* After a failed start, the manager's deinit may still post PROV_END;
      * wait the full interval before trying again. */
-    uint32_t wake = C5_NOTIFY_RESCAN | C5_NOTIFY_COMMANDS | C5_NOTIFY_SETUP_STOP;
+    uint32_t wake = C5_NOTIFY_RESCAN | C5_NOTIFY_COMMANDS | C5_NOTIFY_SETUP_STOP | C5_NOTIFY_EDUROAM;
     if (setup_running) wake |= C5_NOTIFY_PROV_END | C5_NOTIFY_POP_ROTATE;
     uint32_t bits;
     for (;;) {
@@ -2814,6 +2982,24 @@ static c5_conn_state_t c5_conn_offline(wifi_saved_network_t *current)
         /* A band change or a connect-now needs the radio. */
         if ((bits & (C5_NOTIFY_BAND | C5_NOTIFY_CONNECT_NOW)) != 0U) c5_prov_stop();
         return C5_CONN_OFFLINE;
+    }
+    if ((bits & C5_NOTIFY_EDUROAM) != 0U) {
+        c5_conn_clear(C5_NOTIFY_EDUROAM);
+        if (__atomic_exchange_n(&s_eduroam_join_pending, false, __ATOMIC_ACQ_REL)) {
+            c5_pop_retire();
+            c5_prov_stop();
+            if (menu) c5_menu_setup_end(true);
+            wifi_saved_network_t target;
+            if (c5_find_saved(EDUROAM_SSID, &target) && target.eduroam) {
+                c5_join_result_t join = c5_join(&target, 0U, 0U, NULL);
+                if (join == C5_JOIN_OK) {
+                    *current = target;
+                    return C5_CONN_CONNECTED;
+                }
+                c5_auth_failure_set(target.ssid, target.ssid_len, true);
+            }
+            return C5_CONN_OFFLINE;
+        }
     }
     if ((bits & C5_NOTIFY_SETUP_STOP) != 0U) {
         c5_conn_clear(C5_NOTIFY_SETUP_STOP);
@@ -2887,6 +3073,7 @@ static c5_conn_state_t c5_conn_offline(wifi_saved_network_t *current)
     size_t kept = 0;
     for (size_t i = 0; i < count; ++i) {
         const wifi_saved_network_t *network = &snapshot.items[candidates[i].index];
+        if (network->eduroam && __atomic_load_n(&s_eduroam_rejected, __ATOMIC_ACQUIRE)) continue;
         if (c5_auth_failed_recently(network->ssid, network->ssid_len)) {
             ESP_LOGI(TAG, "Wi-Fi %.*s: skipped, its password failed recently",
                      network->ssid_len, (const char *)network->ssid);
@@ -2958,7 +3145,9 @@ static c5_conn_state_t c5_conn_connect_now(wifi_saved_network_t *current)
     c5_join_result_t result = c5_join(&request, 0U, 0U, &failure);
     char failure_text[WIFI_JOIN_FAILURE_TEXT_CAPACITY];
     const char *error = NULL;
-    if (result == C5_JOIN_OK) {
+    if (result == C5_JOIN_OK && request.eduroam) {
+        *current = request;
+    } else if (result == C5_JOIN_OK) {
         esp_err_t save_error;
         wifi_network_list_result_t stored = c5_store_network(
             request.ssid, request.ssid_len, request.password, request.password_len,
@@ -3228,7 +3417,8 @@ static c5_conn_state_t c5_conn_access_point(void)
     portENTER_CRITICAL(&s_settings_lock);
     const bool still_wanted = s_ap_wanted;
     portEXIT_CRITICAL(&s_settings_lock);
-    esp_err_t error = still_wanted ? c5_ap_radio_start(channel, true) : ESP_OK;
+    esp_err_t error = c5_eduroam_disable();
+    if (still_wanted && error == ESP_OK) error = c5_ap_radio_start(channel, true);
     bool failed = error != ESP_OK;
     if (failed) {
         ESP_LOGE(TAG, "Access point start failed: %s", esp_err_to_name(error));
@@ -3342,6 +3532,8 @@ static void c5_conn_task(void *argument)
         if (access_point) {
             /* Before the other requests: the mode refuses them. */
             state = c5_conn_access_point();
+            if (__atomic_exchange_n(&s_eduroam_after_ap, false, __ATOMIC_ACQ_REL))
+                (void)jetkvm_c5_wifi_connect_network(EDUROAM_SSID, NULL);
             band_search = 0;
             continue;
         }
@@ -3696,6 +3888,61 @@ bool jetkvm_c5_wifi_scan_networks(bool refresh, jetkvm_wifi_scan_t *scan, void *
 
 static const char *c5_begin_connect_locked(const wifi_saved_network_t *network);
 
+const char *jetkvm_c5_wifi_save_eduroam(const jetkvm_eduroam_request_t *r)
+{
+    if (!s_c5_wifi_ready || JETKVM_WIFI_SETUP_LOG_CODE) return "Wi-Fi is not ready";
+    if (!r || !r->server || !r->outer || !r->username || !r->password || !r->ca)
+        return "Missing eduroam credentials";
+    eduroam_profile_t *p = calloc(1, sizeof(*p));
+    if (!p) return "Insufficient memory for eduroam";
+    const char *error = "Invalid eduroam profile";
+    p->tag = EDUROAM_RPC;
+    p->method = r->method;
+    p->timestamp = r->timestamp;
+    p->remember = r->remember;
+    if (strlen(r->ca) >= sizeof(p->ca) || strlen(r->username) >= sizeof(p->username) ||
+        strlen(r->outer) >= sizeof(p->outer) || strlen(r->password) >= sizeof(p->password) ||
+        strlen(r->server) >= sizeof(p->server)) goto out;
+    p->ca_size = strlen(r->ca) + 1;
+    memcpy(p->ca, r->ca, p->ca_size);
+    memcpy(p->server, r->server, strlen(r->server));
+    memcpy(p->username, r->username, strlen(r->username));
+    memcpy(p->outer, r->outer, strlen(r->outer));
+    memcpy(p->password, r->password, strlen(r->password));
+    if (!eduroam_valid(p)) goto out;
+
+    xSemaphoreTake(s_networks_lock, portMAX_DELAY);
+    portENTER_CRITICAL(&s_settings_lock);
+    const bool ap = s_ap_wanted;
+    const bool busy = s_wifi_settings.applying || s_menu_setup || s_provisioned_save_waiting;
+    portEXIT_CRITICAL(&s_settings_lock);
+    if (busy || __atomic_load_n(&s_provisioning_active, __ATOMIC_ACQUIRE) ||
+        ap != __atomic_load_n(&s_ap_active, __ATOMIC_ACQUIRE)) {
+        error = "Wait for Wi-Fi setup to finish";
+    } else if (s_networks.count >= WIFI_NETWORK_LIST_MAX &&
+               wifi_network_list_find(&s_networks, (const uint8_t *)EDUROAM_SSID, EDUROAM_SSID_LEN) < 0) {
+        error = "The saved network list is full";
+    } else if (c5_eduroam_store_locked(p) != ESP_OK) {
+        error = "Cannot save eduroam profile";
+    } else {
+        (void)wifi_network_list_add_eduroam(&s_networks);
+        __atomic_store_n(&s_eduroam_join_pending, false, __ATOMIC_RELEASE);
+        int index = wifi_network_list_find(&s_networks, (const uint8_t *)EDUROAM_SSID, EDUROAM_SSID_LEN);
+        error = ap ? NULL : c5_begin_connect_locked(&s_networks.items[index]);
+        if (ap) __atomic_store_n(&s_eduroam_after_ap, true, __ATOMIC_RELEASE);
+    }
+    xSemaphoreGive(s_networks_lock);
+    if (!error) {
+        c5_auth_failure_set((const uint8_t *)EDUROAM_SSID, EDUROAM_SSID_LEN, false);
+        if (ap) error = jetkvm_c5_wifi_set_access_point(false, false);
+        else c5_conn_notify(C5_NOTIFY_CONNECT_NOW);
+    }
+out:
+    eduroam_wipe(p, sizeof(*p));
+    free(p);
+    return error;
+}
+
 const char *jetkvm_c5_wifi_save_network(const jetkvm_wifi_network_request_t *request,
                                         bool *connecting, void *ctx)
 {
@@ -3707,6 +3954,7 @@ const char *jetkvm_c5_wifi_save_network(const jetkvm_wifi_network_request_t *req
     const uint8_t *password = (const uint8_t *)request->password;
     size_t ssid_len = strnlen(request->ssid, sizeof(request->ssid));
     size_t password_len = strnlen(request->password, sizeof(request->password));
+    if (eduroam_ssid(ssid, ssid_len)) return "Use the eduroam setup form";
     if (ssid_len == 0U || ssid_len > WIFI_NETWORK_SSID_MAX) return "SSID must be 1 to 32 bytes";
     if (!wifi_network_password_valid(password, password_len))
         return "Password must be 8 to 63 characters or 64 hex digits";
@@ -3816,8 +4064,11 @@ static const char *c5_remove_network(const char *ssid, bool keep_last)
         keep_last ? wifi_network_list_remove(&list, (const uint8_t *)ssid, ssid_len)
                   : wifi_network_list_forget(&list, (const uint8_t *)ssid, ssid_len);
     esp_err_t save_error = ESP_OK;
+    if (!keep_last && result == WIFI_NETWORK_LIST_NOT_FOUND &&
+        eduroam_ssid((const uint8_t *)ssid, ssid_len)) result = WIFI_NETWORK_LIST_OK;
     if (result == WIFI_NETWORK_LIST_OK) {
-        save_error = c5_save_networks_locked(&list);
+        save_error = eduroam_ssid((const uint8_t *)ssid, ssid_len)
+                         ? c5_eduroam_store_locked(NULL) : c5_save_networks_locked(&list);
         if (save_error == ESP_OK) s_networks = list;
     }
     xSemaphoreGive(s_networks_lock);
@@ -3838,7 +4089,9 @@ static const char *c5_remove_network(const char *ssid, bool keep_last)
 const char *jetkvm_c5_wifi_remove_network(const char *ssid, void *ctx)
 {
     (void)ctx;
-    return c5_remove_network(ssid, true);
+    const bool forget_last = ssid && strcmp(ssid, EDUROAM_SSID) == 0 &&
+        __atomic_load_n(&s_ap_active, __ATOMIC_ACQUIRE);
+    return c5_remove_network(ssid, !forget_last);
 }
 
 const char *jetkvm_c5_wifi_start_setup(void)
@@ -3961,6 +4214,11 @@ const char *jetkvm_c5_wifi_save_network(const jetkvm_wifi_network_request_t *req
                                         bool *connecting, void *ctx)
 {
     (void)request; (void)connecting; (void)ctx;
+    return "This board has no Wi-Fi";
+}
+const char *jetkvm_c5_wifi_save_eduroam(const jetkvm_eduroam_request_t *request)
+{
+    (void)request;
     return "This board has no Wi-Fi";
 }
 const char *jetkvm_c5_wifi_remove_network(const char *ssid, void *ctx)

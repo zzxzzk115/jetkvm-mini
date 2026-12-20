@@ -261,6 +261,7 @@ static const rpc_method_t s_rpc_methods[] = {
     { "setWifiBand", rpc_set_wifi_band },
     { "scanWifiNetworks", rpc_scan_wifi_networks },
     { "saveWifiNetwork", rpc_save_wifi_network },
+    { "saveEduroam", rpc_save_eduroam },
     { "removeWifiNetwork", rpc_remove_wifi_network },
     { "connectWifiNetwork", rpc_connect_wifi_network },
     { "getWifiAccessPoint", rpc_get_wifi_access_point },

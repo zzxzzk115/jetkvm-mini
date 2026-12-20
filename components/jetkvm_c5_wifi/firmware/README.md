@@ -1,5 +1,7 @@
 # ESP32-C5 ESP-Hosted-MCU firmware
 
+The eduroam build replaces only the network adapter image. Follow the [eduroam rebuild instructions](../../../tools/eduroam/README.md) to retain runtime CA provisioning and PEAP/TTLS support. The stock packaging script below would remove those changes.
+
 These are zlib-compressed flash images of the [ESP-Hosted-MCU](https://github.com/espressif/esp-hosted-mcu) 2.12.3 slave firmware for the Wi-Fi board's ESP32-C5 coprocessor, built with ESP-IDF 5.5.4. The version must match the P4 host component `espressif/esp_hosted` 2.12.3, and the 4-bit SDIO settings in `sdkconfig.wifi.defaults` must match the build.
 
 At boot, `jetkvm_c5_wifi.c` connects to the C5 ROM's SDIO download mode and rewrites any image whose MD5 differs. It leaves the OTA data image alone unless another image changed, because the C5 bootloader updates it.

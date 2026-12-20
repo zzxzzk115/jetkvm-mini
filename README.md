@@ -1,3 +1,15 @@
+# JetKVM Mini W · eduroam
+
+[安装与配网说明](tools/eduroam/README.md) · [每日更新任务](https://github.com/zzxzzk115/jetkvm-mini/actions/workflows/eduroam-catalog.yml) · [下载签名预设库](https://raw.githubusercontent.com/zzxzzk115/jetkvm-mini/eduroam-feed/latest.jkc)
+
+这个社区分支为无线版 Mini W 增加了 eduroam 配网和预设更新。首次安装需要 USB 刷机。以后打开设备本地网页的 **设置 → 网络 → eduroam** 即可更新预设或离线导入签名包。更新后重新配网才能让已有连接使用新证书。
+
+Community firmware for Mini W with password-based eduroam setup and signed catalog updates. The local Web UI can update the catalog independently of firmware. The screenshot shows a simulated device. Physical device testing is still required. This fork is independent of JetKVM and eduroam.
+
+![Mini W eduroam update preview](docs/eduroam-update.png)
+
+---
+
 <div align="center">
 
 ![JetKVM Mini](docs/assets/banner.png)

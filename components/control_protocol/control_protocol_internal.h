@@ -458,6 +458,7 @@ bool rpc_get_wifi_settings(const jetkvm_control_context_t *, const cJSON *, rpc_
 bool rpc_set_wifi_band(const jetkvm_control_context_t *, const cJSON *, rpc_dispatch_result_t *);
 bool rpc_scan_wifi_networks(const jetkvm_control_context_t *, const cJSON *, rpc_dispatch_result_t *);
 bool rpc_save_wifi_network(const jetkvm_control_context_t *, const cJSON *, rpc_dispatch_result_t *);
+bool rpc_save_eduroam(const jetkvm_control_context_t *, const cJSON *, rpc_dispatch_result_t *);
 bool rpc_remove_wifi_network(const jetkvm_control_context_t *, const cJSON *, rpc_dispatch_result_t *);
 bool rpc_connect_wifi_network(const jetkvm_control_context_t *, const cJSON *, rpc_dispatch_result_t *);
 bool rpc_get_wifi_access_point(const jetkvm_control_context_t *, const cJSON *, rpc_dispatch_result_t *);

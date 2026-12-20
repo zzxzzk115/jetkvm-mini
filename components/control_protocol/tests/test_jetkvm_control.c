@@ -2225,6 +2225,29 @@ static void test_wifi_access_point_rpc(void)
     expect_wifi_rpc(&context, "setWifiAccessPoint", "{\"enabled\":true}",
         "\"error\":{\"code\":-32000,\"message\":\"Wi-Fi settings unavailable\"}");
 }
+static const char *observe_eduroam(const jetkvm_eduroam_request_t *r)
+{
+    assert(r->timestamp == 1800000000 && !r->remember && r->method == 1);
+    assert(!strcmp(r->username, "demo@campus.example") && !strcmp(r->password, "sample"));
+    assert(!strcmp(r->server, "wifi.campus.example") && !strcmp(r->outer, "anon@campus.example"));
+    assert(!strcmp(r->ca, "chain"));
+    return NULL;
+}
+
+static void test_eduroam_rpc(void)
+{
+    jetkvm_control_context_t context = {0};
+    const char *profile = "{\"timestamp\":1800000000,\"method\":1,\"username\":\"demo@campus.example\","
+        "\"outer\":\"anon@campus.example\",\"password\":\"sample\",\"ca\":\"chain\","
+        "\"server\":\"wifi.campus.example\"}";
+    expect_wifi_rpc(&context, "saveEduroam", profile,
+        "\"error\":{\"code\":-32000,\"message\":\"Use a local connection to the Mini W\"}");
+    context.save_eduroam = observe_eduroam;
+    expect_wifi_rpc(&context, "saveEduroam", profile, "\"result\":true");
+    expect_wifi_rpc(&context, "saveEduroam", "{\"password\":\"sample\"}",
+        "\"error\":{\"code\":-32602,\"message\":\"Invalid eduroam profile\"}");
+}
+
 static void test_wifi_networks_rpc(void)
 {
     jetkvm_control_context_t context = {
@@ -3100,6 +3123,7 @@ int main(void)
     test_wifi_band_rpc();
     test_public_ip_rpc();
     test_wifi_networks_rpc();
+    test_eduroam_rpc();
     test_wifi_access_point_rpc();
     test_hidrpc();
     test_keyboard_layout_rpc();

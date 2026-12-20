@@ -15,6 +15,13 @@
 
 #include "web_app_pack.h"
 
+#ifdef JETKVM_EDUROAM_CATALOG
+#include "eduroam_catalog.h"
+#include "eduroam_update.h"
+#include "esp_partition.h"
+#include "psa/crypto.h"
+#endif
+
 #define WEB_APP_PATH_MAX 512
 #define WEB_APP_RANGE_HEADER_MAX 96
 
@@ -175,6 +182,34 @@ static esp_err_t send_asset(httpd_req_t *req,
     return send_asset_body(req, (const char *)body, range.length);
 }
 
+#ifdef JETKVM_EDUROAM_CATALOG
+static esp_err_t send_eduroam_catalog(httpd_req_t *req)
+{
+    const esp_partition_t *part = esp_partition_find_first(
+        ESP_PARTITION_TYPE_DATA, 0x40, "eduroam");
+    const void *data = NULL;
+    esp_partition_mmap_handle_t mapping;
+    if (!part || !part->readonly || part->size < EDUROAM_CATALOG_SIZE ||
+        esp_partition_mmap(part, 0, EDUROAM_CATALOG_SIZE, ESP_PARTITION_MMAP_DATA,
+                           &data, &mapping) != ESP_OK) {
+        return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "catalog missing");
+    }
+    esp_err_t err;
+    if (psa_hash_compare(PSA_ALG_SHA_256, data, EDUROAM_CATALOG_SIZE,
+                         eduroam_catalog_digest, sizeof(eduroam_catalog_digest)) != PSA_SUCCESS) {
+        err = httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "catalog mismatch");
+    } else {
+        err = httpd_resp_set_type(req, "application/json");
+        if (err == ESP_OK) err = httpd_resp_set_hdr(req, "Content-Encoding", "gzip");
+        if (err == ESP_OK) err = httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+        if (err == ESP_OK) err = httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+        if (err == ESP_OK) err = send_asset_body(req, data, EDUROAM_CATALOG_SIZE);
+    }
+    esp_partition_munmap(mapping);
+    return err;
+}
+#endif
+
 static esp_err_t static_handler(httpd_req_t *req)
 {
     if (jetkvm_access_check_host(req) != ESP_OK) return jetkvm_access_rejection_result(req);
@@ -189,6 +224,10 @@ static esp_err_t static_handler(httpd_req_t *req)
                                    "invalid static asset path");
     }
 
+#ifdef JETKVM_EDUROAM_CATALOG
+    if (strcmp(req->uri, "/static/eduroam.json") == 0) return send_eduroam_catalog(req);
+    if (strcmp(req->uri, "/static/eduroam-current.json") == 0) return eduroam_update_handler(req);
+#endif
     const web_app_pack_entry_t *entry = web_app_pack_find(
         &s_web_app.pack, req->uri, path_length);
     if (!entry &&
@@ -294,6 +333,17 @@ esp_err_t web_app_register_handlers(httpd_handle_t server)
         httpd_unregister_uri_handler(server, "/static", HTTP_GET);
         return err;
     }
+#ifdef JETKVM_EDUROAM_CATALOG
+    const httpd_uri_t catalog = {
+        .uri = EDUROAM_UPDATE_URI, .method = HTTP_POST, .handler = eduroam_update_handler,
+    };
+    err = httpd_register_uri_handler(server, &catalog);
+    if (err != ESP_OK) {
+        httpd_unregister_uri_handler(server, "/static/*", HTTP_GET);
+        httpd_unregister_uri_handler(server, "/static", HTTP_GET);
+        return err;
+    }
+#endif
     s_web_app.servers[slot] = server;
     return ESP_OK;
 }
@@ -328,6 +378,9 @@ esp_err_t web_app_unregister_handlers(httpd_handle_t server)
     int slot = server_index(server);
     if (slot < 0) return ESP_OK;
     esp_err_t first = ESP_OK;
+#ifdef JETKVM_EDUROAM_CATALOG
+    first = httpd_unregister_uri_handler(server, EDUROAM_UPDATE_URI, HTTP_POST);
+#endif
     if (s_web_app.spa_fallback_registered[slot]) {
         first = httpd_unregister_uri_handler(server, "/*", HTTP_GET);
         s_web_app.spa_fallback_registered[slot] = false;

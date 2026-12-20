@@ -21,6 +21,7 @@ typedef int esp_err_t;
 typedef uint32_t TickType_t;
 typedef enum { C5_CONN_SCAN, C5_CONN_CONNECTED, C5_CONN_OFFLINE } c5_conn_state_t;
 #define ESP_OK 0
+static esp_err_t c5_eduroam_disable(void) { return ESP_OK; }
 #define C5_NOTIFY_BAND (1U << 6)
 #define C5_NOTIFY_CONNECT_NOW (1U << 7)
 #define C5_NOTIFY_SETUP_START (1U << 10)

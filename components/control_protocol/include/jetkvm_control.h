@@ -1077,6 +1077,14 @@ typedef struct {
     bool connect;
 } jetkvm_wifi_network_request_t;
 
+/* Strings borrow the parsed RPC request for the duration of the call. */
+typedef struct {
+    const char *server, *outer, *username, *password, *ca;
+    uint32_t timestamp;
+    uint8_t method;
+    bool remember;
+} jetkvm_eduroam_request_t;
+
 #define JETKVM_WIFI_AP_PASSWORD_CAPACITY 16U
 #define JETKVM_WIFI_AP_ADDRESS_CAPACITY 16U
 
@@ -1503,6 +1511,7 @@ typedef struct {
      *  test it (a connect request, or a new password for the current one). */
     const char *(*save_wifi_network)(const jetkvm_wifi_network_request_t *request,
                                      bool *connecting, void *ctx);
+    const char *(*save_eduroam)(const jetkvm_eduroam_request_t *request);
     const char *(*remove_wifi_network)(const char *ssid, void *ctx);
     /** Join a saved network now; the device returns to a saved network on failure. */
     const char *(*connect_wifi_network)(const char *ssid, void *ctx);

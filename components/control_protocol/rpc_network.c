@@ -622,6 +622,39 @@ bool rpc_scan_wifi_networks(const jetkvm_control_context_t *context,
     return true;
 }
 
+bool rpc_save_eduroam(const jetkvm_control_context_t *context,
+                      const cJSON *params, rpc_dispatch_result_t *dispatch)
+{
+    cJSON *password = cJSON_GetObjectItemCaseSensitive(params, "password");
+    const cJSON *method = cJSON_GetObjectItemCaseSensitive(params, "method");
+    const cJSON *stamp = cJSON_GetObjectItemCaseSensitive(params, "timestamp");
+    jetkvm_eduroam_request_t r = {
+        .server = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "server")),
+        .outer = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "outer")),
+        .username = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "username")),
+        .password = cJSON_GetStringValue(password),
+        .ca = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(params, "ca")),
+    };
+    if (!r.server || !r.outer || !r.username || !r.password || !r.ca ||
+        !*r.username || !*r.password || !*r.outer || !*r.server || !*r.ca ||
+        !cJSON_IsNumber(method) || method->valuedouble != method->valueint ||
+        method->valueint < 1 || method->valueint > 4 ||
+        !cJSON_IsNumber(stamp) || !(stamp->valuedouble >= 1735689600.0 &&
+        stamp->valuedouble < 4102444800.0) || (uint32_t)stamp->valuedouble != stamp->valuedouble ||
+        !optional_bool(params, "remember", &r.remember)) {
+        wifi_error(dispatch, -32602, "Invalid eduroam profile");
+    } else {
+        r.method = (uint8_t)method->valueint;
+        r.timestamp = (uint32_t)stamp->valuedouble;
+        const char *error = context->save_eduroam ? context->save_eduroam(&r) :
+            "Use a local connection to the Mini W";
+        if (error) wifi_error(dispatch, -32000, error);
+        else dispatch->result = cJSON_CreateTrue();
+    }
+    if (r.password) memset(password->valuestring, 0, strlen(r.password));
+    return dispatch->error_message || dispatch->result;
+}
+
 bool rpc_save_wifi_network(const jetkvm_control_context_t *context,
                            const cJSON *params, rpc_dispatch_result_t *dispatch)
 {

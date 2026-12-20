@@ -799,7 +799,7 @@ static void configure_http(httpd_config_t *config)
      * 134 ms instead of 7 ms. */
     config->task_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
     /* Access includes the public /device/setup route on both listeners. */
-    config->max_uri_handlers = 33;
+    config->max_uri_handlers = 34;
     /* A browser page load runs six asset connections in parallel next to
      * the signaling WebSocket; six slots made every load purge one, and the
      * long-lived WebSocket lost the LRU tie. */

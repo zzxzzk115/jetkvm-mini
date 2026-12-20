@@ -1,0 +1,6 @@
+{
+  "method": "PEAP-MSCHAPV2",
+  "server": "radius.leeds.ac.uk",
+  "ca_file": "leeds-ca.pem",
+  "realm": "leeds.ac.uk"
+}

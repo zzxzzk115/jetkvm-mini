@@ -1750,6 +1750,8 @@ int peer_on_data(esp_peer_data_frame_t *frame, void *arg)
             ctx->generation == rpc_input_generation && ctx->session_id == input_session_id;
         portEXIT_CRITICAL(&ctx->lock);
         bool admitted = current && (rpc_cloud_authority || access_locked);
+        if (admitted && !rpc_cloud_authority)
+            control_context.save_eduroam = jetkvm_c5_wifi_save_eduroam;
         const rpc_worker_origin_t origin = {
             .session_id = input_session_id,
             .generation = rpc_input_generation,

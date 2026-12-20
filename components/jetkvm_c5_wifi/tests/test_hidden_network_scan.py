@@ -28,6 +28,7 @@ stub = r'''
 #include <stdlib.h>
 #include <string.h>
 #include "wifi_network_list.h"
+#include "wifi_eduroam.h"
 typedef int esp_err_t;
 #define ESP_OK 0
 #define ESP_FAIL (-1)
@@ -44,6 +45,8 @@ typedef int esp_err_t;
 typedef enum {
     WIFI_AUTH_OPEN, WIFI_AUTH_WEP, WIFI_AUTH_WPA_PSK, WIFI_AUTH_WPA2_PSK, WIFI_AUTH_WPA_WPA2_PSK,
     WIFI_AUTH_ENTERPRISE, WIFI_AUTH_WPA3_PSK, WIFI_AUTH_WPA2_WPA3_PSK, WIFI_AUTH_OWE,
+    WIFI_AUTH_WPA2_ENTERPRISE = WIFI_AUTH_ENTERPRISE,
+    WIFI_AUTH_WPA3_ENTERPRISE = 10, WIFI_AUTH_WPA2_WPA3_ENTERPRISE,
 } wifi_auth_mode_t;
 typedef struct { uint8_t bssid[6]; uint8_t ssid[33]; uint8_t primary; int8_t rssi; wifi_auth_mode_t authmode; } wifi_ap_record_t;
 typedef struct { uint8_t *ssid; uint8_t *bssid; uint8_t channel; bool show_hidden; } wifi_scan_config_t;

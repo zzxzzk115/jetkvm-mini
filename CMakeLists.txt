@@ -171,6 +171,27 @@ endif()
 # Recovery image for offset 0, merged from idf.py's flash_args. A custom
 # command rather than IDF's always-stale merge-bin target.
 idf_build_get_property(_jetkvm_python PYTHON)
+if(JETKVM_BOARD_VARIANT STREQUAL "wifi")
+    set(_catalog "${CMAKE_CURRENT_SOURCE_DIR}/frontend/jetkvm-ui/src/eduroam/catalog.json")
+    set(_packer "${CMAKE_CURRENT_SOURCE_DIR}/tools/eduroam/pack_catalog.py")
+    set(_catalog_image "${CMAKE_BINARY_DIR}/eduroam.bin")
+    partition_table_get_partition_info(_catalog_size "--partition-name eduroam" "size")
+    if(NOT _catalog_size)
+        message(FATAL_ERROR "Mini W needs partitions.eduroam.csv. Configure a clean Wi-Fi build directory.")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_catalog}" "${_packer}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/tools/eduroam/publisher.pub")
+    execute_process(
+        COMMAND "${_jetkvm_python}" "${_packer}" "${_catalog}" "${CMAKE_BINARY_DIR}" "${_catalog_size}"
+        RESULT_VARIABLE _catalog_result)
+    if(NOT _catalog_result EQUAL 0)
+        message(FATAL_ERROR "Could not prepare eduroam catalog")
+    endif()
+    idf_component_get_property(_web_lib web_app COMPONENT_LIB)
+    target_include_directories(${_web_lib} PRIVATE "${CMAKE_BINARY_DIR}")
+    target_compile_definitions(${_web_lib} PRIVATE JETKVM_EDUROAM_CATALOG=1)
+    esptool_py_flash_to_partition(flash eduroam "${_catalog_image}")
+endif()
 set(_jetkvm_full_image "${CMAKE_BINARY_DIR}/jetkvm-mini-full.bin")
 # .bin_timestamp is the declared output behind the app image; the image
 # itself is a by-product Ninja does not track.
@@ -178,6 +199,7 @@ add_custom_command(OUTPUT "${_jetkvm_full_image}"
     COMMAND ${_jetkvm_python} -m esptool --chip ${IDF_TARGET} merge-bin
             -o "${_jetkvm_full_image}" "@${CMAKE_BINARY_DIR}/flash_args"
     DEPENDS gen_project_binary bootloader partition-table blank_ota_data
+            ${_catalog_image}
             "${CMAKE_BINARY_DIR}/.bin_timestamp"
             "${CMAKE_BINARY_DIR}/partition_table/partition-table.bin"
             "${CMAKE_BINARY_DIR}/ota_data_initial.bin"
@@ -259,6 +281,9 @@ apply_managed_component_patch(patches/esp_hosted-2.12.3-sdio-bus-handoff.patch)
 apply_managed_component_patch(patches/network_provisioning-1.2.4-configurable-wifi-storage.patch)
 apply_managed_component_patch(patches/network_provisioning-1.2.4-scan-one-channel-per-band-slot.patch)
 apply_managed_component_patch(patches/network_provisioning-1.2.4-connect-channel-hint.patch)
+if(JETKVM_BOARD_VARIANT STREQUAL "wifi")
+    apply_managed_component_patch(patches/network_provisioning-1.2.4-eduroam.patch)
+endif()
 apply_managed_component_patch(patches/esp_h264-1.4.0-actual-output-invalidate.patch)
 # The external-DB patch below edits lines that max-reference-width adds, so
 # with both applied only the external-DB patch reverse-checks.

@@ -27,6 +27,8 @@ typedef struct {
      * wifi_network_list_note_scan), or after a join to it that the last
      * scan did not name; offline, the device asks for it by name. */
     uint8_t hidden : 1;
+    /* RAM only. Enterprise credentials never enter the PSK or legacy blobs. */
+    uint8_t eduroam : 1;
 } wifi_saved_network_t;
 
 typedef struct {
@@ -43,13 +45,11 @@ typedef enum {
     WIFI_NETWORK_LIST_LAST_NETWORK,
 } wifi_network_list_result_t;
 
-/** How an AP authenticates, as far as a saved network cares: a network
- *  saved without a password joins OPEN APs, one with a password joins PSK
- *  APs, and no saved network joins OTHER (WEP, Enterprise, WAPI). */
 typedef enum {
     WIFI_NETWORK_SECURITY_OPEN = 0,
     WIFI_NETWORK_SECURITY_PSK,
     WIFI_NETWORK_SECURITY_OTHER,
+    WIFI_NETWORK_SECURITY_ENTERPRISE,
 } wifi_network_security_t;
 
 /** One access point from a scan. `ssid` is NUL-padded as in wifi_ap_record_t. */
@@ -64,6 +64,8 @@ typedef struct {
 /** True when a network saved with (or without) a password can join an AP
  *  with this security. */
 bool wifi_network_security_matches(wifi_network_security_t security, bool has_password);
+bool wifi_saved_network_matches(const wifi_saved_network_t *item, wifi_network_security_t security);
+bool wifi_network_list_add_eduroam(wifi_network_list_t *list);
 
 typedef struct {
     uint8_t index;   /* into wifi_network_list_t.items */
