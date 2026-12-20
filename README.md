@@ -2,6 +2,8 @@
 
 [下载 Mini W 固件](https://github.com/zzxzzk115/jetkvm-mini/releases/latest) · [固件构建与签名](https://github.com/zzxzzk115/jetkvm-mini/actions/workflows/mini-w.yml)
 
+[每周同步上游](https://github.com/zzxzzk115/jetkvm-mini/actions/workflows/sync-upstream.yml) 每周一 UTC 03:37 检查 `jetkvm/mini`，将本仓库的 `main` 快进至上游版本。若有待合入的更新，CI 在临时目录试合并到 `eduroam` 并测试，不接触发布密钥。维护者通过[比较页面](https://github.com/zzxzzk115/jetkvm-mini/compare/eduroam...main?expand=1)审核工作流、分区、C5 镜像和代码变更，解决冲突后合入 `eduroam`，触发编译、验签和发布。
+
 首次从原厂或早期社区版（含 `0.5.0-eduroam.5`）切换时，请先备份，再使用 USB 安装包。之后用原厂网页的 **Settings → General → Check for Updates** 更新本分支固件。设备会验证 Fork 独立签名。社区构建尚未实机验证。
 
 [安装与配网说明](tools/eduroam/README.md) · [每日更新任务](https://github.com/zzxzzk115/jetkvm-mini/actions/workflows/eduroam-catalog.yml) · [下载签名预设库](https://raw.githubusercontent.com/zzxzzk115/jetkvm-mini/eduroam-feed/latest.jkc)

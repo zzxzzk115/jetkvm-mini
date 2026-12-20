@@ -1,0 +1,76 @@
+name: Sync upstream Mini
+on:
+  schedule:
+    - cron: '37 3 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mini-upstream
+  cancel-in-progress: false
+
+jobs:
+  mirror:
+    if: github.repository == 'zzxzzk115/jetkvm-mini' && github.ref == 'refs/heads/eduroam'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    outputs:
+      head: ${{ steps.sync.outputs.head }}
+    steps:
+      - id: sync
+        name: Fast-forward the main mirror only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          mirror=$(gh api "$repo/commits/main" --jq .sha)
+          upstream=$(gh api repos/jetkvm/mini/commits/main --jq .sha)
+          if [[ "$mirror" != "$upstream" ]]; then
+            test "$(gh api "$repo/compare/$mirror...jetkvm:main" --jq .status)" = ahead
+            gh api -X POST "$repo/merge-upstream" -f branch=main
+            mirror=$(gh api "$repo/commits/main" --jq .sha)
+            test "$mirror" = "$upstream"
+          fi
+          echo "Upstream and main at $mirror" >> "$GITHUB_STEP_SUMMARY"
+          pending=$(gh api "$repo/compare/$GITHUB_SHA...$mirror" --jq .ahead_by)
+          if ((pending)); then
+            echo "head=$mirror" >> "$GITHUB_OUTPUT"
+            echo "[$pending incoming commits to review](https://github.com/$GITHUB_REPOSITORY/compare/eduroam...main?expand=1)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No incoming commits." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  integration:
+    needs: mirror
+    if: needs.mirror.outputs.head != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Trial merge in a disposable checkout
+        env:
+          HEAD_SHA: ${{ needs.mirror.outputs.head }}
+        run: |
+          git -c user.name=ci -c user.email=ci@localhost merge --no-ff --no-commit "$HEAD_SHA"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.21.1'
+          package-manager-cache: false
+      - name: Build merged UI and test it
+        working-directory: frontend/jetkvm-ui
+        run: |
+          HUSKY=0 npm ci
+          npm run build:device -- --outDir dist-p4
+          npm run test:unit
+      - name: Build merged firmware and run host tests without signing
+        env:
+          VERSION: 0.5.0-eduroam.1
+        run: bash tools/mini_w/build.sh
